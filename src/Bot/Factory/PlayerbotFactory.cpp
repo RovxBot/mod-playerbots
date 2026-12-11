@@ -42,6 +42,7 @@
 #include "RandomPlayerbotFactory.h"
 #include "ReputationMgr.h"
 #include "SharedDefines.h"
+#include "SpellHistory.h"
 #include "SpellMgr.h"
 #include "StatsWeightCalculator.h"
 #include "Trainer.h"
@@ -864,7 +865,7 @@ void PlayerbotFactory::Randomize(bool incremental)
         }
     }
     ClearInventory();
-    bot->RemoveAllSpellCooldown();
+    bot->GetSpellHistory()->ResetAllCooldowns();
     UnbindInstance();
 
     bot->GiveLevel(level);

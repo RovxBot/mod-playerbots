@@ -31,6 +31,7 @@
 #include "QuestDef.h"
 #include "Random.h"
 #include "RandomPlayerbotMgr.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
@@ -616,7 +617,7 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI) const
         ProfessionRecipe const& recipe = *knownRecipes[(work.RecipeCursor + index) % knownRecipes.size()];
         ItemTemplate const* output = sObjectMgr->GetItemTemplate(recipe.ItemId);
         if (!output || bot->GetPureSkillValue(recipe.SkillId) < recipe.RequiredSkill ||
-            bot->HasSpellCooldown(recipe.SpellId) || !hasFocus(recipe.Focus) ||
+            bot->GetSpellHistory()->HasCooldown(recipe.SpellId) || !hasFocus(recipe.Focus) ||
             (ItemUsageValue::IsProfessionTool(bot, output) && bot->HasItemCount(recipe.ItemId, 1)))
             continue;
 
@@ -716,7 +717,7 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI) const
                 for (uint32 spellId : producers->second)
                 {
                     ProfessionRecipe const& producer = _recipes.at(spellId);
-                    if (!bot->HasSpell(spellId) || bot->HasSpellCooldown(spellId) ||
+                    if (!bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId) ||
                         bot->GetPureSkillValue(producer.SkillId) < producer.RequiredSkill || !hasFocus(producer.Focus))
                         continue;
                     if (++choices > MAX_PRODUCER_CHOICES)

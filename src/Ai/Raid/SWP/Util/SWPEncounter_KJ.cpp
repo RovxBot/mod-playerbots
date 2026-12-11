@@ -7,6 +7,7 @@
 #include "SWPEncounter_KJ.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "SpellHistory.h"
 #include "Timer.h"
 #include <algorithm>
 #include <cmath>
@@ -579,11 +580,11 @@ Unit* GetKiljaedenControlledDragon(Player* bot)
 
 bool CastKiljaedenDragonSpell(Unit* dragon, uint32 spellId)
 {
-    if (!dragon || dragon->HasSpellCooldown(spellId))
+    if (!dragon || dragon->GetSpellHistory()->HasCooldown(spellId))
         return false;
 
     dragon->CastSpell(dragon, spellId, true);
-    dragon->AddSpellCooldown(spellId, 0, GetDragonManualCooldown(spellId));
+    dragon->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(GetDragonManualCooldown(spellId)));
     return true;
 }
 

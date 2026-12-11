@@ -25,6 +25,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
+#include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "WorldPacket.h"
@@ -401,7 +402,8 @@ bool ProfessionPlanAction::Execute(Event /*event*/)
                      LootTemplates_Prospecting.HaveLootFor(item->GetEntry()))
                 spellId = SPELL_PROSPECTING;
             uint32 const skillId = spellId == SPELL_MILLING ? SKILL_INSCRIPTION : SKILL_JEWELCRAFTING;
-            if (!spellId || bot->GetSkillValue(skillId) < proto->RequiredSkillRank || bot->HasSpellCooldown(spellId))
+            if (!spellId || bot->GetSkillValue(skillId) < proto->RequiredSkillRank ||
+                bot->GetSpellHistory()->HasCooldown(spellId))
                 return false;
             if (!botAI->GetCurrentQuestsRequiringItemId(item->GetEntry()).empty())
                 return false;
