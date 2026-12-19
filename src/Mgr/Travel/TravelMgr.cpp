@@ -2660,7 +2660,7 @@ std::vector<WorldLocation> TravelMgr::GetCityGuildBankLocations(Player* bot)
     TeamId botTeamId = bot->GetTeamId();
     std::unordered_set<uint32> levelAppropriateCities;
 
-    for (BankerLocation const& bankerLocation : bankerLocsPerLevelCache[bot->GetLevel()])
+    for (NpcLocation const& bankerLocation : bankerLocsPerLevelCache[bot->GetLevel()])
     {
         Capital const* capital = FindCapitalByBanker(bankerLocation.entry);
         if (capital && (capital->team == botTeamId || capital->team == TEAM_NEUTRAL))
