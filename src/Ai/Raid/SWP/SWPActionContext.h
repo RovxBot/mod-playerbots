@@ -10,425 +10,678 @@
 #include "NamedObjectContext.h"
 #include "SWPActions.h"
 
-class RaidSunwellActionContext : public NamedObjectContext<Action>
+class RaidSwpActionContext : public NamedObjectContext<Action>
 {
 public:
-    RaidSunwellActionContext()
+    RaidSwpActionContext()
     {
-        // General
-        creators["sunwell plateau reset encounter states"] =
-            &RaidSunwellActionContext::sunwell_plateau_reset_encounter_states;
+        // Shared
+        creators["sunwell reset encounter states"] =
+            &RaidSwpActionContext::sunwell_reset_encounter_states;
 
-        creators["sunwell plateau remove protective aura"] =
-            &RaidSunwellActionContext::sunwell_plateau_remove_protective_aura;
+        creators["sunwell assign class roles"] = &RaidSwpActionContext::sunwell_assign_class_roles;
+
+        creators["sunwell remove aura"] = &RaidSwpActionContext::sunwell_remove_aura;
 
         // Trash
-        creators["volatile fiend keep enemy away from group"] =
-            &RaidSunwellActionContext::volatile_fiend_keep_enemy_away_from_group;
+        creators["volatile fiend intercept"] = &RaidSwpActionContext::volatile_fiend_intercept;
+
+        creators["volatile fiend move away"] = &RaidSwpActionContext::volatile_fiend_move_away;
 
         creators["apocalypse guard attack with holy magic"] =
-            &RaidSunwellActionContext::apocalypse_guard_attack_with_holy_magic;
+            &RaidSwpActionContext::apocalypse_guard_attack_with_holy_magic;
 
         // Kalecgos
         creators["kalecgos announce boss health"] =
-            &RaidSunwellActionContext::kalecgos_announce_boss_health;
+            &RaidSwpActionContext::kalecgos_announce_boss_health;
 
-        creators["kalecgos tank position boss"] =
-            &RaidSunwellActionContext::kalecgos_tank_position_boss;
+        creators["kalecgos misdirect to main tank"] =
+            &RaidSwpActionContext::kalecgos_misdirect_to_main_tank;
+
+        creators["kalecgos surface tank position dragon"] =
+            &RaidSwpActionContext::kalecgos_surface_tank_position_dragon;
 
         creators["kalecgos enter spectral rift"] =
-            &RaidSunwellActionContext::kalecgos_enter_spectral_rift;
+            &RaidSwpActionContext::kalecgos_enter_spectral_rift;
 
-        creators["kalecgos disperse ranged"] =
-            &RaidSunwellActionContext::kalecgos_disperse_ranged;
+        creators["kalecgos spread ranged"] = &RaidSwpActionContext::kalecgos_spread_ranged;
 
         creators["kalecgos remove arcane buffet"] =
-            &RaidSunwellActionContext::kalecgos_remove_arcane_buffet;
+            &RaidSwpActionContext::kalecgos_remove_arcane_buffet;
 
         creators["kalecgos sathrovarr tank stand with kalec"] =
-            &RaidSunwellActionContext::kalecgos_sathrovarr_tank_stand_with_kalec;
+            &RaidSwpActionContext::kalecgos_sathrovarr_tank_stand_with_kalec;
 
-        creators["kalecgos return to spectral realm ground"] =
-            &RaidSunwellActionContext::kalecgos_return_to_spectral_realm_ground;
+        creators["kalecgos update raid assignments"] =
+            &RaidSwpActionContext::kalecgos_update_raid_assignments;
+
+        creators["kalecgos stop attacking for hold"] =
+            &RaidSwpActionContext::kalecgos_stop_attacking_for_hold;
+
+        creators["kalecgos select target for hold"] =
+            &RaidSwpActionContext::kalecgos_select_target_for_hold;
+
+        creators["kalecgos set pet stance"] = &RaidSwpActionContext::kalecgos_set_pet_stance;
 
         // Brutallus
-        creators["brutallus misdirect boss to main tank"] =
-            &RaidSunwellActionContext::brutallus_misdirect_boss_to_main_tank;
+        creators["brutallus misdirect to main tank"] =
+            &RaidSwpActionContext::brutallus_misdirect_to_main_tank;
 
-        creators["brutallus tanks handle boss"] =
-            &RaidSunwellActionContext::brutallus_tanks_handle_boss;
+        creators["brutallus tanks position and swap"] =
+            &RaidSwpActionContext::brutallus_tanks_position_and_swap;
 
-        creators["brutallus position melee"] =
-            &RaidSunwellActionContext::brutallus_position_melee;
+        creators["brutallus position melee at rear center"] =
+            &RaidSwpActionContext::brutallus_position_melee_at_rear_center;
 
-        creators["brutallus position ranged"] =
-            &RaidSunwellActionContext::brutallus_position_ranged;
+        creators["brutallus position ranged in two groups"] =
+            &RaidSwpActionContext::brutallus_position_ranged_in_two_groups;
 
-        creators["brutallus handle burn"] =
-            &RaidSunwellActionContext::brutallus_handle_burn;
+        creators["brutallus remove burn"] = &RaidSwpActionContext::brutallus_remove_burn;
+
+        creators["brutallus isolate burn"] = &RaidSwpActionContext::brutallus_isolate_burn;
 
         // Felmyst
-        creators["felmyst misdirect boss to main tank"] =
-            &RaidSunwellActionContext::felmyst_misdirect_boss_to_main_tank;
+        creators["felmyst misdirect to main tank"] =
+            &RaidSwpActionContext::felmyst_misdirect_to_main_tank;
 
-        creators["felmyst main tank position boss on ground"] =
-            &RaidSunwellActionContext::felmyst_main_tank_position_boss_on_ground;
+        creators["felmyst tanks position boss on ground"] =
+            &RaidSwpActionContext::felmyst_tanks_position_boss_on_ground;
 
-        creators["felmyst position ranged on ground"] =
-            &RaidSunwellActionContext::felmyst_position_ranged_on_ground;
+        creators["felmyst ranged stack in three groups"] =
+            &RaidSwpActionContext::felmyst_ranged_stack_in_three_groups;
 
-        creators["felmyst position melee on ground"] =
-            &RaidSunwellActionContext::felmyst_position_melee_on_ground;
+        creators["felmyst melee stack behind boss"] =
+            &RaidSwpActionContext::felmyst_melee_stack_behind_boss;
 
-        creators["felmyst remove encapsulate"] =
-            &RaidSunwellActionContext::felmyst_remove_encapsulate;
+        creators["felmyst remove encapsulate"] = &RaidSwpActionContext::felmyst_remove_encapsulate;
 
         creators["felmyst run away from encapsulated player"] =
-            &RaidSunwellActionContext::felmyst_run_away_from_encapsulated_player;
+            &RaidSwpActionContext::felmyst_run_away_from_encapsulated_player;
 
         creators["felmyst mass dispel gas nova"] =
-            &RaidSunwellActionContext::felmyst_mass_dispel_gas_nova;
+            &RaidSwpActionContext::felmyst_mass_dispel_gas_nova;
+
+        creators["felmyst move into mass dispel reach"] =
+            &RaidSwpActionContext::felmyst_move_into_mass_dispel_reach;
+
+        creators["felmyst move to air group position"] =
+            &RaidSwpActionContext::felmyst_move_to_air_group_position;
 
         creators["felmyst avoid demonic vapor"] =
-            &RaidSunwellActionContext::felmyst_avoid_demonic_vapor;
+            &RaidSwpActionContext::felmyst_avoid_demonic_vapor;
 
-        creators["felmyst kite demonic vapor"] =
-            &RaidSunwellActionContext::felmyst_kite_demonic_vapor;
+        creators["felmyst kite demonic vapor"] = &RaidSwpActionContext::felmyst_kite_demonic_vapor;
+
+        creators["felmyst cc unyielding dead"] = &RaidSwpActionContext::felmyst_cc_unyielding_dead;
 
         creators["felmyst move to safe fog lane"] =
-            &RaidSunwellActionContext::felmyst_move_to_safe_fog_lane;
+            &RaidSwpActionContext::felmyst_move_to_safe_fog_lane;
 
-        creators["felmyst melee clear target"] =
-            &RaidSunwellActionContext::felmyst_melee_clear_target;
+        creators["felmyst melee clear target"] = &RaidSwpActionContext::felmyst_melee_clear_target;
 
         creators["felmyst kill charmed player"] =
-            &RaidSunwellActionContext::felmyst_kill_charmed_player;
+            &RaidSwpActionContext::felmyst_kill_charmed_player;
 
         creators["felmyst manage landing dps timer"] =
-            &RaidSunwellActionContext::felmyst_manage_landing_dps_timer;
+            &RaidSwpActionContext::felmyst_manage_landing_dps_timer;
+
+        creators["felmyst stop attacking for landing"] =
+            &RaidSwpActionContext::felmyst_stop_attacking_for_landing;
+
+        creators["felmyst select target for hold"] =
+            &RaidSwpActionContext::felmyst_select_target_for_hold;
+
+        creators["felmyst set pet stance"] = &RaidSwpActionContext::felmyst_set_pet_stance;
 
         // Eredar Twins
-        creators["eredar twins melee jump down from balcony"] =
-            &RaidSunwellActionContext::eredar_twins_melee_jump_down_from_balcony;
+        creators["eredar twins announce class roles"] =
+            &RaidSwpActionContext::eredar_twins_announce_class_roles;
 
-        creators["eredar twins misdirect bosses to tanks"] =
-            &RaidSunwellActionContext::eredar_twins_misdirect_bosses_to_tanks;
+        creators["eredar twins jump from balcony"] =
+            &RaidSwpActionContext::eredar_twins_jump_from_balcony;
 
-        creators["eredar twins main and second assist tanks position sacrolash"] =
-            &RaidSunwellActionContext::eredar_twins_main_and_second_assist_tanks_position_sacrolash;
+        creators["eredar twins misdirect to tanks"] =
+            &RaidSwpActionContext::eredar_twins_misdirect_to_tanks;
 
-        creators["eredar twins first assist tank move out of blaze"] =
-            &RaidSunwellActionContext::eredar_twins_first_assist_tank_move_out_of_blaze;
+        creators["eredar twins position sacrolash tanks"] =
+            &RaidSwpActionContext::eredar_twins_position_sacrolash_tanks;
 
-        creators["eredar twins position ranged"] =
-            &RaidSunwellActionContext::eredar_twins_position_ranged;
+        creators["eredar twins alythess tank move out of blaze"] =
+            &RaidSwpActionContext::eredar_twins_alythess_tank_move_out_of_blaze;
 
-        creators["eredar twins stack in room center"] =
-            &RaidSunwellActionContext::eredar_twins_stack_in_room_center;
+        creators["eredar twins ranged stack at balcony edge"] =
+            &RaidSwpActionContext::eredar_twins_ranged_stack_at_balcony_edge;
+
+        creators["eredar twins stack behind alythess"] =
+            &RaidSwpActionContext::eredar_twins_stack_behind_alythess;
+
+        creators["eredar twins step aside from stack"] =
+            &RaidSwpActionContext::eredar_twins_step_aside_from_stack;
 
         creators["eredar twins remove flame sear"] =
-            &RaidSunwellActionContext::eredar_twins_remove_flame_sear;
+            &RaidSwpActionContext::eredar_twins_remove_flame_sear;
 
-        creators["eredar twins dps prioritize lady sacrolash"] =
-            &RaidSunwellActionContext::eredar_twins_dps_prioritize_lady_sacrolash;
+        creators["eredar twins start dps hold timer"] =
+            &RaidSwpActionContext::eredar_twins_start_dps_hold_timer;
 
-        creators["eredar twins conflagrated bot move from group"] =
-            &RaidSunwellActionContext::eredar_twins_conflagrated_bot_move_from_group;
+        creators["eredar twins dps prioritize sacrolash"] =
+            &RaidSwpActionContext::eredar_twins_dps_prioritize_sacrolash;
 
-        creators["eredar twins move from conflag sacrolash victim"] =
-            &RaidSunwellActionContext::eredar_twins_move_from_conflag_sacrolash_victim;
+        creators["eredar twins set pet stance"] =
+            &RaidSwpActionContext::eredar_twins_set_pet_stance;
+
+        creators["eredar twins conflagration target move from group"] =
+            &RaidSwpActionContext::eredar_twins_conflagration_target_move_from_group;
+
+        creators["eredar twins dispel conflagration target"] =
+            &RaidSwpActionContext::eredar_twins_dispel_conflagration_target;
 
         // M'uru
-        creators["m'uru misdirect enemies to tanks"] =
-            &RaidSunwellActionContext::muru_misdirect_enemies_to_tanks;
+        creators["m'uru misdirect enemy to tank"] =
+            &RaidSwpActionContext::muru_misdirect_enemy_to_tank;
 
         creators["m'uru main tank pick up entropius"] =
-            &RaidSunwellActionContext::muru_main_tank_pick_up_entropius;
+            &RaidSwpActionContext::muru_main_tank_pick_up_entropius;
 
-        creators["m'uru position ranged"] =
-            &RaidSunwellActionContext::muru_position_ranged;
+        creators["m'uru tank stop attacking m'uru"] =
+            &RaidSwpActionContext::muru_tank_stop_attacking_muru;
 
-        creators["m'uru set dps priority"] =
-            &RaidSunwellActionContext::muru_set_dps_priority;
+        creators["m'uru tank select m'uru"] = &RaidSwpActionContext::muru_tank_select_muru;
 
-        creators["m'uru kill dark fiends with dispel"] =
-            &RaidSunwellActionContext::muru_kill_dark_fiends_with_dispel;
+        creators["m'uru position ranged by phase"] =
+            &RaidSwpActionContext::muru_position_ranged_by_phase;
 
-        creators["m'uru don't touch the dark fiend"] =
-            &RaidSunwellActionContext::muru_dont_touch_the_dark_fiend;
+        creators["m'uru start entropius dps hold timer"] =
+            &RaidSwpActionContext::muru_start_entropius_dps_hold_timer;
+
+        creators["m'uru assign dps priority"] = &RaidSwpActionContext::muru_assign_dps_priority;
 
         creators["m'uru tanks move sentinel to safe position"] =
-            &RaidSunwellActionContext::muru_tanks_move_sentinel_to_safe_position;
+            &RaidSwpActionContext::muru_tanks_move_sentinel_to_safe_position;
 
         creators["m'uru second assist tank guard ranged"] =
-            &RaidSunwellActionContext::muru_second_assist_tank_guard_ranged;
+            &RaidSwpActionContext::muru_second_assist_tank_guard_ranged;
 
-        creators["m'uru flee the darkness"] =
-            &RaidSunwellActionContext::muru_flee_the_darkness;
+        creators["m'uru kill dark fiends with dispel"] =
+            &RaidSwpActionContext::muru_kill_dark_fiends_with_dispel;
 
-        creators["m'uru flee from singularity"] =
-            &RaidSunwellActionContext::muru_flee_from_singularity;
+        creators["m'uru melee flee the darkness"] =
+            &RaidSwpActionContext::muru_melee_flee_the_darkness;
 
-        creators["m'uru cast stun on shadowsword berseker"] =
-            &RaidSunwellActionContext::muru_cast_stun_on_shadowsword_berserker;
+        creators["m'uru cast stun on berserker"] =
+            &RaidSwpActionContext::muru_cast_stun_on_berserker;
+
+        creators["m'uru disarm berserker"] = &RaidSwpActionContext::muru_disarm_berserker;
 
         creators["m'uru interrupt fel fireball"] =
-            &RaidSunwellActionContext::muru_interrupt_fel_fireball;
+            &RaidSwpActionContext::muru_interrupt_fel_fireball;
 
         creators["m'uru cast spellsteal on spell fury"] =
-            &RaidSunwellActionContext::muru_cast_spellsteal_on_spell_fury;
+            &RaidSwpActionContext::muru_cast_spellsteal_on_spell_fury;
 
         creators["m'uru warlock enslave void spawn"] =
-            &RaidSunwellActionContext::muru_warlock_enslave_void_spawn;
+            &RaidSwpActionContext::muru_warlock_enslave_void_spawn;
 
-        creators["m'uru enslaved void spawn cast shadow bolt volley"] =
-            &RaidSunwellActionContext::muru_enslaved_void_spawn_cast_shadow_bolt_volley;
+        creators["m'uru void spawn cast shadow bolt volley"] =
+            &RaidSwpActionContext::muru_void_spawn_cast_shadow_bolt_volley;
+
+        creators["m'uru move clear of void zones and fiends"] =
+            &RaidSwpActionContext::muru_move_clear_of_void_zones_and_fiends;
+
+        creators["m'uru escape the singularity"] =
+            &RaidSwpActionContext::muru_escape_the_singularity;
+
+        creators["m'uru set pet stance"] = &RaidSwpActionContext::muru_set_pet_stance;
+
+        creators["m'uru command pet target"] = &RaidSwpActionContext::muru_command_pet_target;
 
         // Kil'jaeden <The Deceiver>
         creators["kil'jaeden announce dragon orb user"] =
-            &RaidSunwellActionContext::kiljaeden_announce_dragon_orb_user;
+            &RaidSwpActionContext::kiljaeden_announce_dragon_orb_user;
 
-        creators["kil'jaeden mark and prioritize hands of the deceiver"] =
-            &RaidSunwellActionContext::kiljaeden_mark_and_prioritize_hands_of_the_deceiver;
+        creators["kil'jaeden control hands of the deceiver"] =
+            &RaidSwpActionContext::kiljaeden_control_hands_of_the_deceiver;
 
-        creators["kil'jaeden stun hands of the deceiver"] =
-            &RaidSunwellActionContext::kiljaeden_stun_hands_of_the_deceiver;
+        creators["kil'jaeden mark hand of the deceiver"] =
+            &RaidSwpActionContext::kiljaeden_mark_hand_of_the_deceiver;
 
-        creators["kil'jaeden position tanks"] =
-            &RaidSunwellActionContext::kiljaeden_position_tanks;
+        creators["kil'jaeden move holy paladin into stun range"] =
+            &RaidSwpActionContext::kiljaeden_move_holy_paladin_into_stun_range;
 
-        creators["kil'jaeden position melee"] =
-            &RaidSunwellActionContext::kiljaeden_position_melee;
+        creators["kil'jaeden tank assigned hand"] =
+            &RaidSwpActionContext::kiljaeden_tank_assigned_hand;
 
-        creators["kil'jaeden position ranged"] =
-            &RaidSunwellActionContext::kiljaeden_position_ranged;
+        creators["kil'jaeden misdirect hand to tank"] =
+            &RaidSwpActionContext::kiljaeden_misdirect_hand_to_tank;
+
+        creators["kil'jaeden start dps hold timer"] =
+            &RaidSwpActionContext::kiljaeden_start_dps_hold_timer;
+
+        creators["kil'jaeden select target for hold"] =
+            &RaidSwpActionContext::kiljaeden_select_target_for_hold;
+
+        creators["kil'jaeden pick up sinister reflection"] =
+            &RaidSwpActionContext::kiljaeden_pick_up_sinister_reflection;
+        creators["kil'jaeden position and move tanks"] =
+            &RaidSwpActionContext::kiljaeden_position_and_move_tanks;
+
+        creators["kil'jaeden position melee and avoid armageddons"] =
+            &RaidSwpActionContext::kiljaeden_position_melee_and_avoid_armageddons;
+
+        creators["kil'jaeden position ranged and avoid armageddons"] =
+            &RaidSwpActionContext::kiljaeden_position_ranged_and_avoid_armageddons;
 
         creators["kil'jaeden remove fire bloom"] =
-            &RaidSunwellActionContext::kiljaeden_remove_fire_bloom;
+            &RaidSwpActionContext::kiljaeden_remove_fire_bloom;
 
         creators["kil'jaeden stack for shield of the blue"] =
-            &RaidSunwellActionContext::kiljaeden_stack_for_shield_of_the_blue;
+            &RaidSwpActionContext::kiljaeden_stack_for_shield_of_the_blue;
 
-        creators["kil'jaeden use dragon orb"] =
-            &RaidSunwellActionContext::kiljaeden_use_dragon_orb;
+        creators["kil'jaeden use dragon orb"] = &RaidSwpActionContext::kiljaeden_use_dragon_orb;
+
+        creators["kil'jaeden dragon buff and protect raid"] =
+            &RaidSwpActionContext::kiljaeden_dragon_buff_and_protect_raid;
 
         creators["kil'jaeden release stale root"] =
-            &RaidSunwellActionContext::kiljaeden_release_stale_root;
-
-        creators["kil'jaeden control dragon"] =
-            &RaidSunwellActionContext::kiljaeden_control_dragon;
+            &RaidSwpActionContext::kiljaeden_release_stale_root;
     }
 
 private:
-    // General
-    static Action* sunwell_plateau_reset_encounter_states(PlayerbotAI* botAI) {
-        return new SunwellPlateauResetEncounterStatesAction(botAI);
+    // Shared
+    static Action* sunwell_reset_encounter_states(PlayerbotAI* botAI)
+    {
+        return new SunwellResetEncounterStatesAction(botAI);
     }
-    static Action* sunwell_plateau_remove_protective_aura(PlayerbotAI* botAI) {
-        return new SunwellPlateauRemoveProtectiveAuraAction(botAI);
+    static Action* sunwell_assign_class_roles(PlayerbotAI* botAI)
+    {
+        return new SunwellAssignClassRolesAction(botAI);
+    }
+    static Action* sunwell_remove_aura(PlayerbotAI* botAI)
+    {
+        return new SunwellRemoveAuraAction(botAI);
     }
 
     // Trash
-    static Action* volatile_fiend_keep_enemy_away_from_group(PlayerbotAI* botAI) {
-        return new VolatileFiendKeepEnemyAwayFromGroupAction(botAI);
+    static Action* volatile_fiend_intercept(PlayerbotAI* botAI)
+    {
+        return new VolatileFiendInterceptAction(botAI);
     }
-    static Action* apocalypse_guard_attack_with_holy_magic(PlayerbotAI* botAI) {
+    static Action* volatile_fiend_move_away(PlayerbotAI* botAI)
+    {
+        return new VolatileFiendMoveAwayAction(botAI);
+    }
+    static Action* apocalypse_guard_attack_with_holy_magic(PlayerbotAI* botAI)
+    {
         return new ApocalypseGuardAttackWithHolyMagicAction(botAI);
     }
 
     // Kalecgos
-    static Action* kalecgos_announce_boss_health(PlayerbotAI* botAI) {
+    static Action* kalecgos_announce_boss_health(PlayerbotAI* botAI)
+    {
         return new KalecgosAnnounceBossHealthAction(botAI);
     }
-    static Action* kalecgos_tank_position_boss(PlayerbotAI* botAI) {
-        return new KalecgosTankPositionBossAction(botAI);
+    static Action* kalecgos_misdirect_to_main_tank(PlayerbotAI* botAI)
+    {
+        return new SunwellMisdirectToMainTankAction(
+            botAI, "kalecgos misdirect to main tank", SwpHelpers::SwpBosses::DATA_KALECGOS);
     }
-    static Action* kalecgos_enter_spectral_rift(PlayerbotAI* botAI) {
+    static Action* kalecgos_surface_tank_position_dragon(PlayerbotAI* botAI)
+    {
+        return new KalecgosSurfaceTankPositionDragonAction(botAI);
+    }
+    static Action* kalecgos_enter_spectral_rift(PlayerbotAI* botAI)
+    {
         return new KalecgosEnterSpectralRiftAction(botAI);
     }
-    static Action* kalecgos_disperse_ranged(PlayerbotAI* botAI) {
-        return new KalecgosDisperseRangedAction(botAI);
+    static Action* kalecgos_spread_ranged(PlayerbotAI* botAI)
+    {
+        return new KalecgosSpreadRangedAction(botAI);
     }
-    static Action* kalecgos_remove_arcane_buffet(PlayerbotAI* botAI) {
-        return new KalecgosRemoveArcaneBuffetAction(botAI);
+    static Action* kalecgos_remove_arcane_buffet(PlayerbotAI* botAI)
+    {
+        return new SunwellRemoveDebuffWithImmunityAction(botAI, "kalecgos remove arcane buffet");
     }
-    static Action* kalecgos_sathrovarr_tank_stand_with_kalec(PlayerbotAI* botAI) {
+    static Action* kalecgos_sathrovarr_tank_stand_with_kalec(PlayerbotAI* botAI)
+    {
         return new KalecgosSathrovarrTankStandWithKalecAction(botAI);
     }
-    static Action* kalecgos_return_to_spectral_realm_ground(PlayerbotAI* botAI) {
-        return new KalecgosReturnToSpectralRealmGroundAction(botAI);
+    static Action* kalecgos_update_raid_assignments(PlayerbotAI* botAI)
+    {
+        return new KalecgosUpdateRaidAssignmentsAction(botAI);
+    }
+    static Action* kalecgos_stop_attacking_for_hold(PlayerbotAI* botAI)
+    {
+        return new KalecgosStopAttackingForHoldAction(botAI);
+    }
+    static Action* kalecgos_select_target_for_hold(PlayerbotAI* botAI)
+    {
+        return new KalecgosSelectTargetForHoldAction(botAI);
+    }
+    static Action* kalecgos_set_pet_stance(PlayerbotAI* botAI)
+    {
+        return new KalecgosSetPetStanceAction(botAI);
     }
 
     // Brutallus
-    static Action* brutallus_misdirect_boss_to_main_tank(PlayerbotAI* botAI) {
-        return new BrutallusMisdirectBossToMainTankAction(botAI);
+    static Action* brutallus_misdirect_to_main_tank(PlayerbotAI* botAI)
+    {
+        return new SunwellMisdirectToMainTankAction(
+            botAI, "brutallus misdirect to main tank", SwpHelpers::SwpBosses::DATA_BRUTALLUS);
     }
-    static Action* brutallus_tanks_handle_boss(PlayerbotAI* botAI) {
-        return new BrutallusTanksHandleBossAction(botAI);
+    static Action* brutallus_tanks_position_and_swap(PlayerbotAI* botAI)
+    {
+        return new BrutallusTanksPositionAndSwapAction(botAI);
     }
-    static Action* brutallus_position_melee(PlayerbotAI* botAI) {
-        return new BrutallusPositionMeleeAction(botAI);
+    static Action* brutallus_position_melee_at_rear_center(PlayerbotAI* botAI)
+    {
+        return new BrutallusPositionMeleeAtRearCenterAction(botAI);
     }
-    static Action* brutallus_position_ranged(PlayerbotAI* botAI) {
-        return new BrutallusPositionRangedAction(botAI);
+    static Action* brutallus_position_ranged_in_two_groups(PlayerbotAI* botAI)
+    {
+        return new BrutallusPositionRangedInTwoGroupsAction(botAI);
     }
-    static Action* brutallus_handle_burn(PlayerbotAI* botAI) {
-        return new BrutallusHandleBurnAction(botAI);
+    static Action* brutallus_remove_burn(PlayerbotAI* botAI)
+    {
+        return new SunwellRemoveDebuffWithImmunityAction(botAI, "brutallus remove burn");
+    }
+    static Action* brutallus_isolate_burn(PlayerbotAI* botAI)
+    {
+        return new BrutallusIsolateBurnAction(botAI);
     }
 
     // Felmyst
-    static Action* felmyst_misdirect_boss_to_main_tank(PlayerbotAI* botAI) {
-        return new FelmystMisdirectBossToMainTankAction(botAI);
+    static Action* felmyst_misdirect_to_main_tank(PlayerbotAI* botAI)
+    {
+        return new SunwellMisdirectToMainTankAction(
+            botAI, "felmyst misdirect to main tank", SwpHelpers::SwpBosses::DATA_FELMYST);
     }
-    static Action* felmyst_main_tank_position_boss_on_ground(PlayerbotAI* botAI) {
-        return new FelmystMainTankPositionBossOnGroundAction(botAI);
+    static Action* felmyst_tanks_position_boss_on_ground(PlayerbotAI* botAI)
+    {
+        return new FelmystTanksPositionBossOnGroundAction(botAI);
     }
-    static Action* felmyst_position_ranged_on_ground(PlayerbotAI* botAI) {
-        return new FelmystPositionRangedOnGroundAction(botAI);
+    static Action* felmyst_ranged_stack_in_three_groups(PlayerbotAI* botAI)
+    {
+        return new FelmystRangedStackInThreeGroupsAction(botAI);
     }
-    static Action* felmyst_position_melee_on_ground(PlayerbotAI* botAI) {
-        return new FelmystPositionMeleeOnGroundAction(botAI);
+    static Action* felmyst_melee_stack_behind_boss(PlayerbotAI* botAI)
+    {
+        return new FelmystMeleeStackBehindBossAction(botAI);
     }
-    static Action* felmyst_remove_encapsulate(PlayerbotAI* botAI) {
-        return new FelmystRemoveEncapsulateAction(botAI);
+    static Action* felmyst_remove_encapsulate(PlayerbotAI* botAI)
+    {
+        return new SunwellRemoveDebuffWithImmunityAction(botAI, "felmyst remove encapsulate");
     }
-    static Action* felmyst_run_away_from_encapsulated_player(PlayerbotAI* botAI) {
+    static Action* felmyst_run_away_from_encapsulated_player(PlayerbotAI* botAI)
+    {
         return new FelmystRunAwayFromEncapsulatedPlayerAction(botAI);
     }
-    static Action* felmyst_mass_dispel_gas_nova(PlayerbotAI* botAI) {
+    static Action* felmyst_mass_dispel_gas_nova(PlayerbotAI* botAI)
+    {
         return new FelmystMassDispelGasNovaAction(botAI);
     }
-    static Action* felmyst_avoid_demonic_vapor(PlayerbotAI* botAI) {
+    static Action* felmyst_move_into_mass_dispel_reach(PlayerbotAI* botAI)
+    {
+        return new FelmystMoveIntoMassDispelReachAction(botAI);
+    }
+    static Action* felmyst_move_to_air_group_position(PlayerbotAI* botAI)
+    {
+        return new FelmystMoveToAirGroupPositionAction(botAI);
+    }
+    static Action* felmyst_avoid_demonic_vapor(PlayerbotAI* botAI)
+    {
         return new FelmystAvoidDemonicVaporAction(botAI);
     }
-    static Action* felmyst_kite_demonic_vapor(PlayerbotAI* botAI) {
+    static Action* felmyst_kite_demonic_vapor(PlayerbotAI* botAI)
+    {
         return new FelmystKiteDemonicVaporAction(botAI);
     }
-    static Action* felmyst_move_to_safe_fog_lane(PlayerbotAI* botAI) {
+    static Action* felmyst_cc_unyielding_dead(PlayerbotAI* botAI)
+    {
+        return new FelmystCcUnyieldingDeadAction(botAI);
+    }
+    static Action* felmyst_move_to_safe_fog_lane(PlayerbotAI* botAI)
+    {
         return new FelmystMoveToSafeFogLaneAction(botAI);
     }
-    static Action* felmyst_melee_clear_target(PlayerbotAI* botAI) {
+    static Action* felmyst_melee_clear_target(PlayerbotAI* botAI)
+    {
         return new FelmystMeleeClearTargetAction(botAI);
     }
-    static Action* felmyst_kill_charmed_player(PlayerbotAI* botAI) {
+    static Action* felmyst_kill_charmed_player(PlayerbotAI* botAI)
+    {
         return new FelmystKillCharmedPlayerAction(botAI);
     }
-    static Action* felmyst_manage_landing_dps_timer(PlayerbotAI* botAI) {
+    static Action* felmyst_manage_landing_dps_timer(PlayerbotAI* botAI)
+    {
         return new FelmystManageLandingDpsTimerAction(botAI);
+    }
+    static Action* felmyst_stop_attacking_for_landing(PlayerbotAI* botAI)
+    {
+        return new FelmystStopAttackingForLandingAction(botAI);
+    }
+    static Action* felmyst_select_target_for_hold(PlayerbotAI* botAI)
+    {
+        return new FelmystSelectTargetForHoldAction(botAI);
+    }
+    static Action* felmyst_set_pet_stance(PlayerbotAI* botAI)
+    {
+        return new FelmystSetPetStanceAction(botAI);
     }
 
     // Eredar Twins
-    static Action* eredar_twins_melee_jump_down_from_balcony(PlayerbotAI* botAI) {
-        return new EredarTwinsMeleeJumpDownFromBalconyAction(botAI);
+    static Action* eredar_twins_announce_class_roles(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsAnnounceClassRolesAction(botAI);
     }
-    static Action* eredar_twins_misdirect_bosses_to_tanks(PlayerbotAI* botAI) {
-        return new EredarTwinsMisdirectBossesToTanksAction(botAI);
+    static Action* eredar_twins_jump_from_balcony(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsJumpFromBalconyAction(botAI);
     }
-    static Action* eredar_twins_main_and_second_assist_tanks_position_sacrolash(PlayerbotAI* botAI) {
-        return new EredarTwinsMainAndSecondAssistTanksPositionSacrolashAction(botAI);
+    static Action* eredar_twins_misdirect_to_tanks(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsMisdirectToTanksAction(botAI);
     }
-    static Action* eredar_twins_first_assist_tank_move_out_of_blaze(PlayerbotAI* botAI) {
-        return new EredarTwinsFirstAssistTankMoveOutOfBlazeAction(botAI);
+    static Action* eredar_twins_position_sacrolash_tanks(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsPositionSacrolashTanksAction(botAI);
     }
-    static Action* eredar_twins_position_ranged(PlayerbotAI* botAI) {
-        return new EredarTwinsPositionRangedAction(botAI);
+    static Action* eredar_twins_alythess_tank_move_out_of_blaze(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsAlythessTankMoveOutOfBlazeAction(botAI);
     }
-    static Action* eredar_twins_stack_in_room_center(PlayerbotAI* botAI) {
-        return new EredarTwinsStackInRoomCenterAction(botAI);
+    static Action* eredar_twins_ranged_stack_at_balcony_edge(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsRangedStackAtBalconyEdgeAction(botAI);
     }
-    static Action* eredar_twins_remove_flame_sear(PlayerbotAI* botAI) {
-        return new EredarTwinsRemoveFlameSearAction(botAI);
+    static Action* eredar_twins_stack_behind_alythess(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsStackBehindAlythessAction(botAI);
     }
-    static Action* eredar_twins_dps_prioritize_lady_sacrolash(PlayerbotAI* botAI) {
-        return new EredarTwinsDpsPrioritizeLadySacrolashAction(botAI);
+    static Action* eredar_twins_step_aside_from_stack(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsStepAsideFromStackAction(botAI);
     }
-    static Action* eredar_twins_conflagrated_bot_move_from_group(PlayerbotAI* botAI) {
-        return new EredarTwinsConflagratedBotMoveFromGroupAction(botAI);
+    static Action* eredar_twins_remove_flame_sear(PlayerbotAI* botAI)
+    {
+        return new SunwellRemoveDebuffWithImmunityAction(
+            botAI, "eredar twins remove flame sear");
     }
-    static Action* eredar_twins_move_from_conflag_sacrolash_victim(PlayerbotAI* botAI) {
-        return new EredarTwinsMoveFromConflagSacrolashVictimAction(botAI);
+    static Action* eredar_twins_start_dps_hold_timer(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsStartDpsHoldTimerAction(botAI);
+    }
+    static Action* eredar_twins_dps_prioritize_sacrolash(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsDpsPrioritizeSacrolashAction(botAI);
+    }
+    static Action* eredar_twins_set_pet_stance(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsSetPetStanceAction(botAI);
+    }
+    static Action* eredar_twins_conflagration_target_move_from_group(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsConflagrationTargetMoveFromGroupAction(botAI);
+    }
+    static Action* eredar_twins_dispel_conflagration_target(PlayerbotAI* botAI)
+    {
+        return new EredarTwinsDispelConflagrationTargetAction(botAI);
     }
 
     // M'uru
-    static Action* muru_misdirect_enemies_to_tanks(PlayerbotAI* botAI) {
-        return new MuruMisdirectEnemiesToTanksAction(botAI);
+    static Action* muru_misdirect_enemy_to_tank(PlayerbotAI* botAI)
+    {
+        return new MuruMisdirectEnemyToTankAction(botAI);
     }
-    static Action* muru_main_tank_pick_up_entropius(PlayerbotAI* botAI) {
+    static Action* muru_main_tank_pick_up_entropius(PlayerbotAI* botAI)
+    {
         return new MuruMainTankPickUpEntropiusAction(botAI);
     }
-    static Action* muru_position_ranged(PlayerbotAI* botAI) {
-        return new MuruPositionRangedAction(botAI);
+    static Action* muru_tank_stop_attacking_muru(PlayerbotAI* botAI)
+    {
+        return new MuruTankStopAttackingMuruAction(botAI);
     }
-    static Action* muru_set_dps_priority(PlayerbotAI* botAI) {
-        return new MuruSetDpsPriorityAction(botAI);
+    static Action* muru_tank_select_muru(PlayerbotAI* botAI)
+    {
+        return new MuruTankSelectMuruAction(botAI);
     }
-    static Action* muru_kill_dark_fiends_with_dispel(PlayerbotAI* botAI) {
-        return new MuruKillDarkFiendsWithDispelAction(botAI);
+    static Action* muru_position_ranged_by_phase(PlayerbotAI* botAI)
+    {
+        return new MuruPositionRangedByPhaseAction(botAI);
     }
-    static Action* muru_dont_touch_the_dark_fiend(PlayerbotAI* botAI) {
-        return new MuruDontTouchTheDarkFiendAction(botAI);
+    static Action* muru_start_entropius_dps_hold_timer(PlayerbotAI* botAI)
+    {
+        return new MuruStartEntropiusDpsHoldTimerAction(botAI);
     }
-    static Action* muru_tanks_move_sentinel_to_safe_position(PlayerbotAI* botAI) {
+    static Action* muru_assign_dps_priority(PlayerbotAI* botAI)
+    {
+        return new MuruAssignDpsPriorityAction(botAI);
+    }
+    static Action* muru_tanks_move_sentinel_to_safe_position(PlayerbotAI* botAI)
+    {
         return new MuruTanksMoveSentinelToSafePositionAction(botAI);
     }
-    static Action* muru_second_assist_tank_guard_ranged(PlayerbotAI* botAI) {
+    static Action* muru_second_assist_tank_guard_ranged(PlayerbotAI* botAI)
+    {
         return new MuruSecondAssistTankGuardRangedAction(botAI);
     }
-    static Action* muru_flee_the_darkness(PlayerbotAI* botAI) {
-        return new MuruFleeTheDarknessAction(botAI);
+    static Action* muru_kill_dark_fiends_with_dispel(PlayerbotAI* botAI)
+    {
+        return new MuruKillDarkFiendsWithDispelAction(botAI);
     }
-    static Action* muru_flee_from_singularity(PlayerbotAI* botAI) {
-        return new MuruFleeFromSingularityAction(botAI);
+    static Action* muru_melee_flee_the_darkness(PlayerbotAI* botAI)
+    {
+        return new MuruMeleeFleeTheDarknessAction(botAI);
     }
-    static Action* muru_cast_stun_on_shadowsword_berserker(PlayerbotAI* botAI) {
-        return new MuruCastStunOnShadowswordBerserkerAction(botAI);
+    static Action* muru_cast_stun_on_berserker(PlayerbotAI* botAI)
+    {
+        return new MuruCastStunOnBerserkerAction(botAI);
     }
-    static Action* muru_interrupt_fel_fireball(PlayerbotAI* botAI) {
+    static Action* muru_disarm_berserker(PlayerbotAI* botAI)
+    {
+        return new MuruDisarmBerserkerAction(botAI);
+    }
+    static Action* muru_interrupt_fel_fireball(PlayerbotAI* botAI)
+    {
         return new MuruInterruptFelFireballAction(botAI);
     }
-    static Action* muru_cast_spellsteal_on_spell_fury(PlayerbotAI* botAI) {
-        return new MuruCastSpellStealOnSpellFuryAction(botAI);
+    static Action* muru_cast_spellsteal_on_spell_fury(PlayerbotAI* botAI)
+    {
+        return new MuruCastSpellstealOnSpellFuryAction(botAI);
     }
-    static Action* muru_warlock_enslave_void_spawn(PlayerbotAI* botAI) {
+    static Action* muru_warlock_enslave_void_spawn(PlayerbotAI* botAI)
+    {
         return new MuruWarlockEnslaveVoidSpawnAction(botAI);
     }
-    static Action* muru_enslaved_void_spawn_cast_shadow_bolt_volley(PlayerbotAI* botAI) {
-        return new MuruEnslavedVoidSpawnCastShadowBoltVolleyAction(botAI);
+    static Action* muru_void_spawn_cast_shadow_bolt_volley(PlayerbotAI* botAI)
+    {
+        return new MuruVoidSpawnCastShadowBoltVolleyAction(botAI);
+    }
+    static Action* muru_move_clear_of_void_zones_and_fiends(PlayerbotAI* botAI)
+    {
+        return new MuruMoveClearOfVoidZonesAndFiendsAction(botAI);
+    }
+    static Action* muru_escape_the_singularity(PlayerbotAI* botAI)
+    {
+        return new MuruEscapeTheSingularityAction(botAI);
+    }
+    static Action* muru_set_pet_stance(PlayerbotAI* botAI)
+    {
+        return new MuruSetPetStanceAction(botAI);
+    }
+    static Action* muru_command_pet_target(PlayerbotAI* botAI)
+    {
+        return new MuruCommandPetTargetAction(botAI);
     }
 
     // Kil'jaeden <The Deceiver>
-    static Action* kiljaeden_announce_dragon_orb_user(PlayerbotAI* botAI) {
+    static Action* kiljaeden_announce_dragon_orb_user(PlayerbotAI* botAI)
+    {
         return new KiljaedenAnnounceDragonOrbUserAction(botAI);
     }
-    static Action* kiljaeden_mark_and_prioritize_hands_of_the_deceiver(PlayerbotAI* botAI) {
-        return new KiljaedenMarkAndPrioritizeHandsOfTheDeceiverAction(botAI);
+    static Action* kiljaeden_control_hands_of_the_deceiver(PlayerbotAI* botAI)
+    {
+        return new KiljaedenControlHandsOfTheDeceiverAction(botAI);
     }
-    static Action* kiljaeden_stun_hands_of_the_deceiver(PlayerbotAI* botAI) {
-        return new KiljaedenStunHandsOfTheDeceiverAction(botAI);
+    static Action* kiljaeden_mark_hand_of_the_deceiver(PlayerbotAI* botAI)
+    {
+        return new KiljaedenMarkHandOfTheDeceiverAction(botAI);
     }
-    static Action* kiljaeden_position_tanks(PlayerbotAI* botAI) {
-        return new KiljaedenPositionTanksAction(botAI);
+    static Action* kiljaeden_move_holy_paladin_into_stun_range(PlayerbotAI* botAI)
+    {
+        return new KiljaedenMoveHolyPaladinIntoStunRangeAction(botAI);
     }
-    static Action* kiljaeden_position_melee(PlayerbotAI* botAI) {
-        return new KiljaedenPositionMeleeAction(botAI);
+    static Action* kiljaeden_tank_assigned_hand(PlayerbotAI* botAI)
+    {
+        return new KiljaedenTankAssignedHandAction(botAI);
     }
-    static Action* kiljaeden_position_ranged(PlayerbotAI* botAI) {
-        return new KiljaedenPositionRangedAction(botAI);
+    static Action* kiljaeden_misdirect_hand_to_tank(PlayerbotAI* botAI)
+    {
+        return new KiljaedenMisdirectHandToTankAction(botAI);
     }
-    static Action* kiljaeden_remove_fire_bloom(PlayerbotAI* botAI) {
-        return new KiljaedenRemoveFireBloomAction(botAI);
+    static Action* kiljaeden_start_dps_hold_timer(PlayerbotAI* botAI)
+    {
+        return new KiljaedenStartDpsHoldTimerAction(botAI);
     }
-    static Action* kiljaeden_stack_for_shield_of_the_blue(PlayerbotAI* botAI) {
+    static Action* kiljaeden_select_target_for_hold(PlayerbotAI* botAI)
+    {
+        return new KiljaedenSelectTargetForHoldAction(botAI);
+    }
+    static Action* kiljaeden_pick_up_sinister_reflection(PlayerbotAI* botAI)
+    {
+        return new KiljaedenPickUpSinisterReflectionAction(botAI);
+    }
+    static Action* kiljaeden_position_and_move_tanks(PlayerbotAI* botAI)
+    {
+        return new KiljaedenPositionAndMoveTanksAction(botAI);
+    }
+    static Action* kiljaeden_position_melee_and_avoid_armageddons(PlayerbotAI* botAI)
+    {
+        return new KiljaedenPositionMeleeAndAvoidArmageddonsAction(botAI);
+    }
+    static Action* kiljaeden_position_ranged_and_avoid_armageddons(PlayerbotAI* botAI)
+    {
+        return new KiljaedenPositionRangedAndAvoidArmageddonsAction(botAI);
+    }
+    static Action* kiljaeden_remove_fire_bloom(PlayerbotAI* botAI)
+    {
+        return new SunwellRemoveDebuffWithImmunityAction(
+            botAI, "kil'jaeden remove fire bloom");
+    }
+    static Action* kiljaeden_stack_for_shield_of_the_blue(PlayerbotAI* botAI)
+    {
         return new KiljaedenStackForShieldOfTheBlueAction(botAI);
     }
-    static Action* kiljaeden_use_dragon_orb(PlayerbotAI* botAI) {
+    static Action* kiljaeden_use_dragon_orb(PlayerbotAI* botAI)
+    {
         return new KiljaedenUseDragonOrbAction(botAI);
     }
-    static Action* kiljaeden_release_stale_root(PlayerbotAI* botAI) {
-        return new KiljaedenReleaseStaleRootAction(botAI);
+    static Action* kiljaeden_dragon_buff_and_protect_raid(PlayerbotAI* botAI)
+    {
+        return new KiljaedenDragonBuffAndProtectRaidAction(botAI);
     }
-    static Action* kiljaeden_control_dragon(PlayerbotAI* botAI) {
-        return new KiljaedenControlDragonAction(botAI);
+    static Action* kiljaeden_release_stale_root(PlayerbotAI* botAI)
+    {
+        return new KiljaedenReleaseStaleRootAction(botAI);
     }
 };
 

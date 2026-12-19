@@ -21,18 +21,15 @@ using namespace EncounterHelpers;
 
 bool KarazhanNoEncounterInProgressTrigger::IsActive()
 {
-    return !IsEncounterInProgress(bot, KARA_MAP_ID);
+    return !IsEncounterInProgress(bot, MAP_KARAZHAN);
 }
 
-bool KarazhanEnemiesCastFearTrigger::IsActive()
+bool KarazhanShamanShouldProtectAgainstFearTrigger::IsActive()
 {
-    if (bot->getClass() != CLASS_SHAMAN)
-        return false;
-
-    return IsKarazhanFearCasterActive(bot) && !AI_VALUE2(bool, "has totem", "tremor totem");
+    return bot->getClass() == CLASS_SHAMAN && IsKarazhanFearCasterActive(bot);
 }
 
-// Trash
+// Trash (Mana Warps)
 
 bool ManaWarpIncomingWarpBreachTrigger::IsActive()
 {
@@ -98,18 +95,18 @@ bool AttumenTheHuntsmanShouldHoldDpsTrigger::IsActiveInEncounter()
 
 bool AttumenTheHuntsmanShouldManageDpsTimerTrigger::IsActiveInEncounter()
 {
-    if (!IsMechanicTrackerBot(bot, KARA_MAP_ID))
+    if (!IsMechanicTrackerBot(bot, MAP_KARAZHAN))
         return false;
 
     Unit* midnight = FindThreatTarget(bot, "midnight");
     return midnight && IsAttumenMounted(midnight);
 }
 
-// Moroes
+// Moroes <Tower Steward>
 
 bool MoroesShouldPrioritizeGuestsTrigger::IsActiveInEncounter()
 {
-    return IsMechanicTrackerBot(bot, KARA_MAP_ID);
+    return IsMechanicTrackerBot(bot, MAP_KARAZHAN);
 }
 
 // Maiden of Virtue
@@ -135,7 +132,7 @@ bool MaidenOfVirtueRangedShouldSpreadTrigger::IsActiveInEncounter()
 
 bool MaidenOfVirtueShamanShouldGroundHolyFireTrigger::IsActiveInEncounter()
 {
-    return bot->getClass() == CLASS_SHAMAN && !AI_VALUE2(bool, "has totem", "grounding totem");
+    return bot->getClass() == CLASS_SHAMAN;
 }
 
 // The Big Bad Wolf
@@ -174,7 +171,7 @@ bool BigBadWolfVictimHasRedHoodTrigger::IsActiveInEncounter()
 
 bool RomuloAndJulianneShouldDieTogetherTrigger::IsActiveInEncounter()
 {
-    if (!IsMechanicTrackerBot(bot, KARA_MAP_ID))
+    if (!IsMechanicTrackerBot(bot, MAP_KARAZHAN))
         return false;
 
     return GetOperaActor(bot, "romulo") && GetOperaActor(bot, "julianne");
@@ -189,7 +186,7 @@ bool JulianneDrinkingPoisonTrigger::IsActiveInEncounter()
 
 bool WizardOfOzShouldPrioritizeTargetsTrigger::IsActiveInEncounter()
 {
-    if (!IsMechanicTrackerBot(bot, KARA_MAP_ID))
+    if (!IsMechanicTrackerBot(bot, MAP_KARAZHAN))
         return false;
 
     for (char const* actor : OZ_TARGETS)
@@ -207,14 +204,14 @@ bool WizardOfOzMageShouldBurnStrawmanTrigger::IsActiveInEncounter()
         return false;
 
     Unit* strawman = GetOperaActor(bot, "strawman");
-    return strawman && !strawman->HasAura(KaraId(KaraSpells::SPELL_BURNING_STRAW));
+    return strawman && !strawman->HasAura(Id(KaraSpells::SPELL_BURNING_STRAW));
 }
 
 // The Curator
 
 bool TheCuratorShouldPrioritizeAstralFlaresTrigger::IsActiveInEncounter()
 {
-    return IsMechanicTrackerBot(bot, KARA_MAP_ID) && FindThreatTarget(bot, "astral flare");
+    return IsMechanicTrackerBot(bot, MAP_KARAZHAN) && FindThreatTarget(bot, "astral flare");
 }
 
 bool TheCuratorShouldBeTankedTrigger::IsActiveInEncounter()
@@ -231,7 +228,7 @@ bool TheCuratorRangedShouldSpreadTrigger::IsActiveInEncounter()
 
 bool TerestianIllhoofShouldPrioritizeTargetsTrigger::IsActiveInEncounter()
 {
-    return IsMechanicTrackerBot(bot, KARA_MAP_ID);
+    return IsMechanicTrackerBot(bot, MAP_KARAZHAN);
 }
 
 // Shade of Aran
@@ -243,10 +240,10 @@ bool ShadeOfAranCastingArcaneExplosionTrigger::IsActiveInEncounter()
     return aran && IsAranCastingArcaneExplosion(aran) && botAI->CanMove();
 }
 
-// Ranged only. Blizzard moves around Aran in a band, and melee range is inside the minimum radius.
+// Ranged only. Blizzard circles around Aran, and its patches don't reach bots meleeing him.
 bool ShadeOfAranRangedInBlizzardTrigger::IsActiveInEncounter()
 {
-    if (!bot->HasAura(KaraId(KaraSpells::SPELL_ARAN_BLIZZARD)))
+    if (!bot->HasAura(Id(KaraSpells::SPELL_ARAN_BLIZZARD)))
         return false;
 
     // Return false for rooted bots (Chains of Ice) so they can at least keep casting.
@@ -261,14 +258,24 @@ bool ShadeOfAranFlameWreathActiveTrigger::IsActiveInEncounter()
     if (!IsFlameWreathInProgress(botAI, aran))
         return false;
 
-    // The Flame Wreath stop cannot be permitted to stop sheeped bots from wandering.
-    return botAI->CanMove() && !CanReachTargetDuringFlameWreath(botAI, aran);
+    // Bots sheeped by Mass Polymorph have to keep wandering, just like a player would.
+    if (!botAI->CanMove())
+        return false;
+
+    // The bot could be moving to its attack target or to somebody it's healing.
+    float const attackRange =
+        PlayerbotAI::IsMelee(bot) ? sPlayerbotAIConfig.MeleeDistance : botAI->GetRange("spell");
+    return !CanReachTargetDuringFlameWreath(
+            botAI, aran, AI_VALUE(Unit*, "current target"), attackRange) &&
+        !CanReachTargetDuringFlameWreath(
+            botAI, aran, AI_VALUE(Unit*, "party member to heal"), botAI->GetRange("heal"));
 }
 
-// The elementals never refresh zone combat, so a resurrected tracker cannot find them by threat.
+// The elementals aren't found from threat lists because they enter combat with the raid only once,
+// when they're summoned. A tracker that is resurrected after that wouldn't be on their lists.
 bool ShadeOfAranShouldPrioritizeElementalsTrigger::IsActiveInEncounter()
 {
-    if (!IsMechanicTrackerBot(bot, KARA_MAP_ID))
+    if (!IsMechanicTrackerBot(bot, MAP_KARAZHAN))
         return false;
 
     GuidVector const elementals = GetUnbanishedConjuredElementals(bot);
@@ -292,7 +299,7 @@ bool ShadeOfAranRangedShouldMaintainDistanceTrigger::IsActiveInEncounter()
     if (!aran)
         return false;
 
-    if (bot->HasAura(KaraId(KaraSpells::SPELL_ARAN_BLIZZARD)))
+    if (bot->HasAura(Id(KaraSpells::SPELL_ARAN_BLIZZARD)))
         return false;
 
     float const distance = bot->GetExactDist2d(aran);
@@ -315,13 +322,13 @@ bool NetherspiteShouldBlockRedBeamTrigger::IsActiveInEncounter()
 {
     KaraInstanceState const* state = FindKaraState(bot->GetInstanceId());
     return state &&
-        state->netherspiteBeams[KaraId(NetherspiteBeam::Red)].blocker == bot->GetGUID();
+        state->netherspiteBeams[Id(NetherspiteBeam::Red)].blocker == bot->GetGUID();
 }
 
 bool NetherspiteShouldBlockBlueOrGreenBeamTrigger::IsActiveInEncounter()
 {
     KaraInstanceState const* state = FindKaraState(bot->GetInstanceId());
-    if (!state || state->netherspiteBeams[KaraId(NetherspiteBeam::Red)].blocker == bot->GetGUID())
+    if (!state || state->netherspiteBeams[Id(NetherspiteBeam::Red)].blocker == bot->GetGUID())
         return false;
 
     Position const* position = FindNetherspiteBlockerPosition(*state, bot->GetGUID());
@@ -358,9 +365,9 @@ bool NetherspiteShouldSpreadForNetherbreathTrigger::IsActiveInEncounter()
     if (!slot)
         return false;
 
-    // Slots last until the tracker's next update, which can come after the Banish Phase ends.
+    // Slots last until the tracker's next update, which can come after the banish phase ends.
     Unit* netherspite = GetEncounterBoss();
-    if (netherspite && !IsBanishPhase(netherspite))
+    if (!netherspite || !IsBanishPhase(netherspite))
         return false;
 
     if (!IsClearOfVoidZones(
@@ -368,9 +375,6 @@ bool NetherspiteShouldSpreadForNetherbreathTrigger::IsActiveInEncounter()
     {
         return true;
     }
-
-    if (!netherspite)
-        return false;
 
     if (netherspite->GetExactDist2d(bot) > netherspite->GetExactDist2d(slot->position) +
             NETHERSPITE_BANISH_SLOT_RADIUS_TOLERANCE)
@@ -402,14 +406,14 @@ bool NetherspiteShouldManagePetAggressionTrigger::IsActiveInEncounter()
 
 bool NetherspiteShouldManageTimersAndTrackersTrigger::IsActiveInEncounter()
 {
-    return IsMechanicTrackerBot(bot, KARA_MAP_ID);
+    return IsMechanicTrackerBot(bot, MAP_KARAZHAN);
 }
 
 // Prince Malchezaar
 
 bool PrinceMalchezaarBotIsEnfeebledTrigger::IsActiveInEncounter()
 {
-    Aura const* enfeeble = bot->GetAura(KaraId(KaraSpells::SPELL_ENFEEBLE));
+    Aura const* enfeeble = bot->GetAura(Id(KaraSpells::SPELL_ENFEEBLE));
     if (!enfeeble)
         return false;
 
@@ -432,7 +436,7 @@ bool PrinceMalchezaarBotIsEnfeebledTrigger::IsActiveInEncounter()
 
 bool PrinceMalchezaarNearHazardTrigger::IsActiveInEncounter()
 {
-    if (bot->HasAura(KaraId(KaraSpells::SPELL_ENFEEBLE)))
+    if (bot->HasAura(Id(KaraSpells::SPELL_ENFEEBLE)))
         return false;
 
     Unit* malchezaar = GetEncounterBoss();
@@ -508,7 +512,7 @@ bool NightbaneShouldManagePetAggressionTrigger::IsActiveInEncounter()
 bool NightbaneShouldHoldDpsTrigger::IsActiveInEncounter()
 {
     Unit* nightbane = GetEncounterBoss();
-    return nightbane && IsNightbaneDpsHeld(bot, nightbane);
+    return nightbane && !IsNightbaneFlying(nightbane) && IsNightbaneDpsHeld(bot, nightbane);
 }
 
 bool NightbaneInFlightPhaseTrigger::IsActiveInEncounter()
@@ -532,5 +536,5 @@ bool NightbaneInLandingPhaseTrigger::IsActiveInEncounter()
 
 bool NightbaneShouldManageTimersAndTrackersTrigger::IsActiveInEncounter()
 {
-    return IsMechanicTrackerBot(bot, KARA_MAP_ID);
+    return IsMechanicTrackerBot(bot, MAP_KARAZHAN);
 }

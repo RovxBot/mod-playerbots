@@ -44,21 +44,20 @@ bool IsTierToken(ItemTemplate const* item)
            item->Quality == ITEM_QUALITY_EPIC && item->GetMaxStackSize() == 1;
 }
 
-bool CanAffordTierReward(Player* bot, TierReward const& reward, uint32 pendingTokenId)
+bool CanAffordTierReward(Player* bot, TierReward const& reward)
 {
     ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(reward.ExtendedCost);
     if (!cost || cost->reqhonorpoints || cost->reqarenapoints || cost->reqpersonalarenarating)
         return false;
 
     for (uint8 requirement = 0; requirement < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++requirement)
-        if (cost->reqitem[requirement] && cost->reqitem[requirement] != pendingTokenId &&
-            !bot->HasItemCount(cost->reqitem[requirement], cost->reqitemcount[requirement]))
+        if (cost->reqitem[requirement] && !bot->HasItemCount(cost->reqitem[requirement], cost->reqitemcount[requirement]))
             return false;
 
     return bot->CanTakeMoreSimilarItems(reward.ItemId, 1) == EQUIP_ERR_OK;
 }
 
-TierReward const* SelectTierReward(Player* bot, uint32 tokenId, bool tokenAwardPending = false)
+TierReward const* SelectTierReward(Player* bot, uint32 tokenId)
 {
     PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     if (!botAI)
@@ -79,7 +78,7 @@ TierReward const* SelectTierReward(Player* bot, uint32 tokenId, bool tokenAwardP
         ItemTemplate const* reward = sObjectMgr->GetItemTemplate(candidate.ItemId);
         if (!reward || bot->CanUseItem(reward) != EQUIP_ERR_OK ||
             !sRandomItemMgr.CanEquipArmor(reward, bot->getClass(), bot->GetLevel()) ||
-            !CanAffordTierReward(bot, candidate, tokenAwardPending ? tokenId : 0))
+            !CanAffordTierReward(bot, candidate))
             continue;
 
         uint8 const slot = botAI->FindEquipSlot(reward, NULL_SLOT, true);
@@ -210,12 +209,6 @@ void InitializeTierTokenRewards()
                   });
 
     LOG_INFO("playerbots", "Loaded tier-token rewards for {} tokens", tierTokenRewards.size());
-}
-
-bool CanBotUseTierToken(Player* bot, ItemTemplate const* token)
-{
-    // The token being rolled on is not in the bot's inventory yet.
-    return bot && token && bot->CanUseItem(token) == EQUIP_ERR_OK && SelectTierReward(bot, token->ItemId, true);
 }
 
 void ScheduleTierTokenConversion(Player* bot, Item* token)

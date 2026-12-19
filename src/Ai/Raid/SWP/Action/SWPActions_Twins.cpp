@@ -5,382 +5,312 @@
  */
 
 #include "SWPActions.h"
-#include "SWPEncounter_Twins.h"
-#include "Playerbots.h"
 #include "EncounterHelpers.h"
-#include <vector>
+#include "Pet.h"
+#include "Playerbots.h"
+#include "SWPEncounter_Twins.h"
+#include "SWPShared.h"
+#include "ThreatHelpers.h"
 
 using namespace SwpHelpers;
+using namespace EncounterHelpers;
 
-bool EredarTwinsMeleeJumpDownFromBalconyAction::Execute(Event /*event*/)
+bool EredarTwinsAnnounceClassRolesAction::Execute(Event /*event*/)
 {
-    Unit* alythess = AI_VALUE2(Unit*, "find target", "grand warlock alythess");
-    Position const& jumpPos = EREDAR_TWINS_P1_RANGED_POSITION;
-    Position const landingPos = GetEredarTwinsP2MeleeStackPosition(alythess);
+    return UpdateEredarTwinsClassRoleAnnouncement(botAI);
+}
 
-    constexpr float arrivalDistance = 2.0f;
-    float const distanceToJumpPos = bot->GetExactDist2d(
-        jumpPos.GetPositionX(), jumpPos.GetPositionY());
+bool EredarTwinsAnnounceClassRolesAction::isUseful()
+{
+    return IsMechanicTrackerBot(bot, MAP_THE_SUNWELL);
+}
 
-    if (distanceToJumpPos > arrivalDistance)
+bool EredarTwinsJumpFromBalconyAction::Execute(Event /*event*/)
+{
+    Position const& jumpPosition = EREDAR_TWINS_P1_RANGED_POSITION;
+    if (bot->GetExactDist2d(jumpPosition) > SWP_ARRIVAL_DISTANCE)
     {
+        float moveX;
+        float moveY;
+        bool backwards;
+        if (!GetStepToPosition(
+                bot, jumpPosition, SWP_ARRIVAL_DISTANCE, nullptr, moveX, moveY, backwards))
+        {
+            return false;
+        }
+
         return MoveTo(
-            SWP_MAP_ID, jumpPos.GetPositionX(), jumpPos.GetPositionY(), jumpPos.GetPositionZ(),
-            false, false, false, false, MovementPriority::MOVEMENT_FORCED, true, false);
+            MAP_THE_SUNWELL, moveX, moveY, bot->GetPositionZ(), false, false, false, false,
+            MovementPriority::MOVEMENT_FORCED, true, false);
+    }
+
+    // While Sacrolash lives, bots land on her side, clear of the Alythess tank's path and Blazes.
+    Position const& landingPosition = FindSacrolash(bot) && !IsAlythessTank(bot) ?
+        EREDAR_TWINS_SACROLASH_LANDING_POSITION : EREDAR_TWINS_ALYTHESS_LANDING_POSITION;
+
+    return JumpTo(
+        MAP_THE_SUNWELL, landingPosition.GetPositionX(), landingPosition.GetPositionY(),
+        landingPosition.GetPositionZ(), MovementPriority::MOVEMENT_FORCED);
+}
+
+bool EredarTwinsMisdirectToTanksAction::Execute(Event /*event*/)
+{
+    Unit* sacrolash = FindSacrolash(bot);
+    if (!sacrolash)
+        return false;
+
+    Unit* boss = sacrolash;
+    Player* tank = nullptr;
+    if (sacrolash->GetHealthPct() <= BOSS_ENGAGED_HEALTH_PCT)
+    {
+        // After the pull, hunters misdirect Sacrolash to her second tank on threat, who must stay
+        // ahead of DPS because Confounding Blow confuses her victim for 6s, resulting in her
+        // turning to the next-highest threat target.
+        tank = GetSacrolashSecondTank(bot, sacrolash);
+    }
+    else if (IsAlythessPullMisdirectHunter(bot))
+    {
+        boss = FindAlythess(bot);
+        tank = GetAlythessTank(bot);
     }
     else
     {
-        return JumpTo(
-            SWP_MAP_ID, landingPos.GetPositionX(), landingPos.GetPositionY(),
-            landingPos.GetPositionZ(), MovementPriority::MOVEMENT_FORCED);
+        tank = GetSacrolashPullTank(bot);
     }
+
+    if (!boss || !tank || !tank->IsAlive())
+        return false;
+
+    return MisdirectToTank(botAI, boss, tank);
 }
 
-bool EredarTwinsMisdirectBossesToTanksAction::Execute(Event /*event*/)
+bool EredarTwinsPositionSacrolashTanksAction::Execute(Event /*event*/)
 {
-    Group* group = bot->GetGroup();
-    if (!group)
-        return false;
-
-    std::vector<Player*> hunters;
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (member && member->IsAlive() && member->getClass() == CLASS_HUNTER &&
-            GET_PLAYERBOT_AI(member))
-        {
-            hunters.push_back(member);
-        }
-
-        if (hunters.size() >= 3)
-            break;
-    }
-
-    int8 hunterIndex = -1;
-    for (size_t i = 0; i < hunters.size(); ++i)
-    {
-        if (hunters[i] == bot)
-        {
-            hunterIndex = static_cast<int8>(i);
-            break;
-        }
-    }
-    if (hunterIndex == -1)
-        return false;
-
-    Unit* bossTarget = nullptr;
-    Player* tankTarget = nullptr;
-    if (hunterIndex == 0)
-    {
-        bossTarget = AI_VALUE2(Unit*, "find target", "grand warlock alythess");
-        tankTarget = EncounterHelpers::GetGroupAssistTank(bot, 0);
-    }
-    else if (hunterIndex == 1)
-    {
-        bossTarget = AI_VALUE2(Unit*, "find target", "lady sacrolash");
-        tankTarget = EncounterHelpers::GetGroupMainTank(bot);
-    }
-    else if (hunterIndex == 2)
-    {
-        bossTarget = AI_VALUE2(Unit*, "find target", "lady sacrolash");
-        tankTarget = EncounterHelpers::GetGroupAssistTank(bot, 1);
-    }
-
-    if (!tankTarget || !tankTarget->IsAlive())
-        return false;
-
-    if (botAI->CanCastSpell("misdirection", tankTarget))
-        return botAI->CastSpell("misdirection", tankTarget);
-
-    if (bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_MISDIRECTION)) &&
-        botAI->CanCastSpell("steady shot", bossTarget))
-    {
-        return botAI->CastSpell("steady shot", bossTarget);
-    }
-
-    return false;
-}
-
-bool EredarTwinsMainAndSecondAssistTanksPositionSacrolashAction::Execute(Event /*event*/)
-{
-    Unit* sacrolash = AI_VALUE2(Unit*, "find target", "lady sacrolash");
+    Unit* sacrolash = FindSacrolash(bot);
     if (!sacrolash)
         return false;
 
     if (AI_VALUE(Unit*, "current target") != sacrolash)
         return Attack(sacrolash);
 
-    if (sacrolash->GetVictim() != bot || !bot->IsWithinMeleeRange(sacrolash))
+    // Once one tank has aggro on Sacrolash, the other Sacrolash tanks go to the tank position and
+    // wait for the tank with aggro to move her, instead of fighting for aggro out of position.
+    Unit* victim = sacrolash->GetVictim();
+    Player* victimPlayer = victim ? victim->ToPlayer() : nullptr;
+    if (!victimPlayer || !IsSacrolashTank(victimPlayer) ||
+        !victimPlayer->IsWithinMeleeRange(sacrolash))
+    {
         return false;
+    }
 
-    Position const& position = SACROLASH_TANK_POSITION;
-    float const distToPosition = bot->GetExactDist2d(
-        position.GetPositionX(), position.GetPositionY());
-
-    if (distToPosition < 2.0f)
+    float moveX;
+    float moveY;
+    bool backwards;
+    if (!GetStepToPosition(
+            bot, SACROLASH_TANK_POSITION, EREDAR_TWINS_ARRIVAL_DISTANCE, sacrolash, moveX, moveY,
+            backwards))
+    {
         return false;
-
-    float const dX = position.GetPositionX() - bot->GetPositionX();
-    float const dY = position.GetPositionY() - bot->GetPositionY();
-    float const moveDist = std::min(2.25f, distToPosition);
-    float const moveX = bot->GetPositionX() + (dX / distToPosition) * moveDist;
-    float const moveY = bot->GetPositionY() + (dY / distToPosition) * moveDist;
+    }
 
     return MoveTo(
-        SWP_MAP_ID, moveX, moveY, bot->GetPositionZ(), false, false,
-        false, false, MovementPriority::MOVEMENT_COMBAT, true, true);
+        MAP_THE_SUNWELL, moveX, moveY, bot->GetPositionZ(), false, false, false, false,
+        MovementPriority::MOVEMENT_COMBAT, true, backwards);
 }
 
-bool EredarTwinsFirstAssistTankMoveOutOfBlazeAction::Execute(Event /*event*/)
+bool EredarTwinsAlythessTankMoveOutOfBlazeAction::Execute(Event /*event*/)
 {
-    Unit* alythess = AI_VALUE2(Unit*, "find target", "grand warlock alythess");
+    Unit* alythess = FindAlythess(bot);
     if (!alythess)
         return false;
 
     if (AI_VALUE(Unit*, "current target") != alythess)
         return Attack(alythess);
 
-    auto const findSafeAlythessTankIndex =
-        [&](uint8 startIndex, bool includeStart, uint8& safeIndex)
+    uint8 index = _alythessTankStep.value_or(ALYTHESS_TANK_FIRST_INDEX);
+    if (!IsAlythessTankPositionSafe(botAI, GetAlythessTankPosition(alythess, index)))
     {
-        size_t const offsetStart = includeStart ? 0 : 1;
-        for (size_t offset = offsetStart; offset < ALYTHESS_TANK_POSITION_COUNT; ++offset)
+        uint8 next = index;
+        do
         {
-            uint8 const candidateIndex =
-                static_cast<uint8>((startIndex + offset) % ALYTHESS_TANK_POSITION_COUNT);
+            next = static_cast<uint8>((next + 1) % ALYTHESS_TANK_POSITIONS.size());
+        } while (next != index &&
+                 !IsAlythessTankPositionSafe(botAI, GetAlythessTankPosition(alythess, next)));
 
-            if (IsAlythessTankPositionSafe(bot, GetAlythessTankPosition(alythess, candidateIndex)))
-            {
-                safeIndex = candidateIndex;
-                return true;
-            }
-        }
-
-        return false;
-    };
-
-    uint8 index = _alythessTankStep;
-
-    if (!IsAlythessTankPositionSafe(bot, GetAlythessTankPosition(alythess, index)))
-    {
-        uint8 safeIndex = index;
-        if (!findSafeAlythessTankIndex(index, false, safeIndex))
+        if (next == index)
             return false;
 
-        index = safeIndex;
+        index = next;
         _alythessTankStep = index;
     }
 
-    Position const position = GetAlythessTankPosition(alythess, index);
-    constexpr float maxDistance = 1.0f;
-    float const distToPosition = bot->GetExactDist2d(position);
-
-    if (alythess->GetVictim() != bot)
-        return false;
-
-    if (distToPosition <= maxDistance && ShouldAdvanceAlythessTankPosition(alythess, bot))
+    // Alythess doesn't chase, so the tank takes its positions whether or not it has aggro.
+    float moveX;
+    float moveY;
+    bool backwards;
+    if (!GetStepToPosition(
+            bot, GetAlythessTankPosition(alythess, index), ALYTHESS_TANK_ARRIVAL_DISTANCE,
+            alythess, moveX, moveY, backwards))
     {
-        uint8 safeIndex = index;
-        if (!findSafeAlythessTankIndex(index, false, safeIndex))
-            return false;
-
-        index = safeIndex;
-        _alythessTankStep = index;
-        Position const newPos = GetAlythessTankPosition(alythess, index);
-
-        if (bot->GetExactDist2d(newPos) > maxDistance)
-        {
-            return MoveTo(
-                SWP_MAP_ID, newPos.GetPositionX(), newPos.GetPositionY(), newPos.GetPositionZ(),
-                false, false, false, false, MovementPriority::MOVEMENT_COMBAT, true, false);
-        }
+        return false;
     }
-    else if (distToPosition > maxDistance)
+
+    return MoveTo(
+        MAP_THE_SUNWELL, moveX, moveY, bot->GetPositionZ(), false, false, false, false,
+        MovementPriority::MOVEMENT_COMBAT, true, backwards);
+}
+
+bool EredarTwinsRangedStackAtBalconyEdgeAction::Execute(Event /*event*/)
+{
+    // A bot that jumped down returns to the balcony in one move, which paths it up the ramp. Steps
+    // are straight lines at the bot's own height, so stepping would take it under the balcony.
+    Position const& position = EREDAR_TWINS_P1_RANGED_POSITION;
+    if (bot->GetPositionZ() <= EREDAR_TWINS_BALCONY_Z)
     {
         return MoveTo(
-            SWP_MAP_ID, position.GetPositionX(), position.GetPositionY(), position.GetPositionZ(),
-            false, false, false, false, MovementPriority::MOVEMENT_COMBAT, true, false);
+            MAP_THE_SUNWELL, position.GetPositionX(), position.GetPositionY(),
+            position.GetPositionZ(), false, false, false, false, MovementPriority::MOVEMENT_COMBAT,
+            true, false);
     }
 
-    return false;
-}
-
-bool EredarTwinsPositionRangedAction::Execute(Event /*event*/)
-{
-    Unit* sacrolash = AI_VALUE2(Unit*, "find target", "lady sacrolash");
-    if (sacrolash && sacrolash->GetVictim() != bot &&
-        GetEredarTwinsBlazeTarget(bot) != bot)
+    float moveX;
+    float moveY;
+    bool backwards;
+    if (!GetStepToPosition(
+            bot, position, EREDAR_TWINS_ARRIVAL_DISTANCE, nullptr, moveX, moveY, backwards))
     {
-        Position const& position = EREDAR_TWINS_P1_RANGED_POSITION;
-
-        if (bot->GetExactDist2d(position.GetPositionX(), position.GetPositionY()) > 1.0f)
-        {
-            return MoveTo(
-                SWP_MAP_ID, position.GetPositionX(), position.GetPositionY(),
-                position.GetPositionZ(), false, false, false, false,
-                MovementPriority::MOVEMENT_FORCED, true, false);
-        }
-
         return false;
     }
-    // Jump down during Phase 2 or if the bot pulls aggro on Sacrolash
-    else if (bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z)
-    {
-        Unit* alythess = AI_VALUE2(Unit*, "find target", "grand warlock alythess");
-        Position const& jumpPos = EREDAR_TWINS_P1_RANGED_POSITION;
-        Position const landingPos = GetEredarTwinsP2RangedStackPosition(alythess);
 
-        constexpr float arrivalDistance = 2.0f;
-        float const distanceToJumpPos = bot->GetExactDist2d(
-            jumpPos.GetPositionX(), jumpPos.GetPositionY());
-
-        if (distanceToJumpPos > arrivalDistance)
-        {
-            return MoveTo(
-                SWP_MAP_ID, jumpPos.GetPositionX(), jumpPos.GetPositionY(), jumpPos.GetPositionZ(),
-                false, false, false, false, MovementPriority::MOVEMENT_FORCED, true, false);
-        }
-        else
-        {
-            return JumpTo(
-                SWP_MAP_ID, landingPos.GetPositionX(), landingPos.GetPositionY(),
-                landingPos.GetPositionZ(), MovementPriority::MOVEMENT_FORCED);
-        }
-    }
-
-    return false;
+    return MoveTo(
+        MAP_THE_SUNWELL, moveX, moveY, bot->GetPositionZ(), false, false, false, false,
+        MovementPriority::MOVEMENT_COMBAT, true, false);
 }
 
-bool EredarTwinsStackInRoomCenterAction::Execute(Event /*event*/)
+bool EredarTwinsRangedStackAtBalconyEdgeAction::isUseful()
 {
-    Unit* alythess = AI_VALUE2(Unit*, "find target", "grand warlock alythess");
+    return bot->GetPositionZ() <= EREDAR_TWINS_BALCONY_Z ||
+        bot->GetExactDist2d(EREDAR_TWINS_P1_RANGED_POSITION) > EREDAR_TWINS_ARRIVAL_DISTANCE;
+}
+
+bool EredarTwinsStackBehindAlythessAction::Execute(Event /*event*/)
+{
+    Unit* alythess = FindAlythess(bot);
     if (!alythess)
         return false;
 
-    Position const position = PlayerbotAI::IsRanged(bot) ?
-        GetEredarTwinsP2RangedStackPosition(alythess) :
-        GetEredarTwinsP2MeleeStackPosition(alythess);
-
-    if (bot->GetExactDist2d(position.GetPositionX(), position.GetPositionY()) <= 0.5f)
+    Position const position = GetEredarTwinsPhase2RouteTarget(botAI, alythess);
+    float moveX;
+    float moveY;
+    bool backwards;
+    if (!GetStepToPosition(
+            bot, position, EREDAR_TWINS_P2_STACK_ARRIVAL_DISTANCE, nullptr, moveX, moveY,
+            backwards))
+    {
         return false;
+    }
 
     return MoveTo(
-        SWP_MAP_ID, position.GetPositionX(), position.GetPositionY(), position.GetPositionZ(),
-        false, false, false, false, MovementPriority::MOVEMENT_FORCED, true, false);
+        MAP_THE_SUNWELL, moveX, moveY, bot->GetPositionZ(), false, false, false, false,
+        MovementPriority::MOVEMENT_COMBAT, true, false);
 }
 
-bool EredarTwinsRemoveFlameSearAction::Execute(Event /*event*/)
+bool EredarTwinsStepAsideFromStackAction::Execute(Event /*event*/)
 {
-    switch (bot->getClass())
+    Unit* alythess = FindAlythess(bot);
+    if (!alythess)
+        return false;
+
+    Position const position = GetEredarTwinsStepAsidePosition(
+        alythess, bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z);
+    float moveX;
+    float moveY;
+    bool backwards;
+    if (!GetStepToPosition(
+            bot, position, EREDAR_TWINS_ARRIVAL_DISTANCE, nullptr, moveX, moveY, backwards))
     {
-        case CLASS_MAGE:
-            return botAI->CanCastSpell("ice block", bot) &&
-                botAI->CastSpell("ice block", bot);
-
-        case CLASS_PALADIN:
-            return botAI->CanCastSpell("divine shield", bot) &&
-                botAI->CastSpell("divine shield", bot);
-
-        case CLASS_ROGUE:
-            return botAI->CanCastSpell("cloak of shadows", bot) &&
-                botAI->CastSpell("cloak of shadows", bot);
-
-        default:
-            return false;
+        return false;
     }
+
+    return MoveTo(
+        MAP_THE_SUNWELL, moveX, moveY, bot->GetPositionZ(), false, false, false, false,
+        MovementPriority::MOVEMENT_FORCED, true, false);
 }
 
-bool EredarTwinsDpsPrioritizeLadySacrolashAction::Execute(Event /*event*/)
+bool EredarTwinsStartDpsHoldTimerAction::Execute(Event /*event*/)
 {
-    if (Unit* sacrolash = AI_VALUE2(Unit*, "find target", "lady sacrolash"))
-    {
-        constexpr float threatRatio = 0.8f;
-        if (ShouldHoldTwinThreat(bot, sacrolash, threatRatio, IsAnySacrolashTank))
-        {
-            bot->AttackStop();
-            bot->InterruptNonMeleeSpells(true);
-            bot->SetTarget(ObjectGuid::Empty);
-            bot->SetSelection(ObjectGuid());
-            return true;
-        }
-        else if (AI_VALUE(Unit*, "current target") != sacrolash)
-        {
-            return Attack(sacrolash);
-        }
-
-        return false;
-    }
-    else if (Unit* alythess = AI_VALUE2(Unit*, "find target", "grand warlock alythess"))
-    {
-        constexpr float threatRatio = 0.9f;
-        if (ShouldHoldTwinThreat(bot, alythess, threatRatio, IsAlythessTank))
-        {
-            bot->AttackStop();
-            bot->InterruptNonMeleeSpells(true);
-            bot->SetTarget(ObjectGuid::Empty);
-            bot->SetSelection(ObjectGuid());
-            return true;
-        }
-        else if (AI_VALUE(Unit*, "current target") != alythess)
-        {
-            return Attack(alythess);
-        }
-    }
-
-    return false;
+    return EmplaceIfUnset(EredarTwinsState(bot->GetInstanceId()).dpsHoldStartMs, getMSTime());
 }
 
-bool EredarTwinsConflagratedBotMoveFromGroupAction::Execute(Event /*event*/)
+bool EredarTwinsDpsPrioritizeSacrolashAction::Execute(Event /*event*/)
 {
-    if (bot->getClass() == CLASS_ROGUE && botAI->CanCastSpell("vanish", bot) &&
-        botAI->CastSpell("vanish", bot))
+    Unit* sacrolash = FindSacrolash(bot);
+    Unit* twinTarget = sacrolash ? sacrolash : FindAlythess(bot);
+
+    if (!twinTarget)
+        return false;
+
+    EredarTwinsThreatHolds const holds =
+        AI_VALUE(EredarTwinsThreatHolds, "eredar twins threat holds");
+    bool const shouldHoldThreat =
+        (sacrolash ? holds.sacrolash : holds.alythess) == twinTarget->GetGUID();
+
+    if (shouldHoldThreat)
     {
-        return true;
+        return IsAttackingTarget(bot, twinTarget) ? StopAttackingTarget(bot, twinTarget) :
+            SelectTarget(botAI, twinTarget);
     }
 
-    if (AI_VALUE2(Unit*, "find target", "lady sacrolash"))
-    {
-        Position const& position = PlayerbotAI::IsRanged(bot) ?
-            EREDAR_TWINS_RANGED_CONFLAG_POSITION : EREDAR_TWINS_MELEE_CONFLAG_POSITION;
+    if (AI_VALUE(Unit*, "current target") == twinTarget)
+        return false;
 
-        if (bot->GetExactDist2d(position.GetPositionX(), position.GetPositionY()) < 1.0f)
-            return false;
-
-        return MoveTo(
-            SWP_MAP_ID, position.GetPositionX(), position.GetPositionY(), position.GetPositionZ(),
-            false, false, false, false, MovementPriority::MOVEMENT_FORCED, true, false);
-    }
-    else
-    {
-        constexpr float safeDistance = 10.0f;
-        if (Player* nearestPlayer = EncounterHelpers::GetNearestPlayerInRadius(bot, safeDistance))
-        {
-            float const distanceToPlayer = bot->GetExactDist2d(nearestPlayer);
-            if (distanceToPlayer >= safeDistance)
-                return false;
-
-            bot->CastStop();
-            return MoveAway(nearestPlayer, safeDistance - distanceToPlayer);
-        }
-    }
-
-    return false;
+    return IsEredarTwinsStartHoldActive(bot) ? SelectTarget(botAI, twinTarget) :
+        Attack(twinTarget);
 }
 
-bool EredarTwinsMoveFromConflagSacrolashVictimAction::Execute(Event /*event*/)
+bool EredarTwinsSetPetStanceAction::Execute(Event /*event*/)
 {
-    Unit* sacrolash = AI_VALUE2(Unit*, "find target", "lady sacrolash");
-    if (!sacrolash)
+    return SetMinionStancesForHold(
+        bot, IsEredarTwinsStartHoldWindowActive(bot), _previousReactStates);
+}
+
+bool EredarTwinsSetPetStanceAction::ResetPetStance()
+{
+    bool const restored = SetMinionStancesForHold(bot, false, _previousReactStates);
+    _previousReactStates.clear();
+    return restored;
+}
+
+bool EredarTwinsConflagrationTargetMoveFromGroupAction::Execute(Event /*event*/)
+{
+    Position const& position = bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z ?
+        EREDAR_TWINS_BALCONY_CONFLAG_POSITION : EREDAR_TWINS_FLOOR_CONFLAG_POSITION;
+
+    float moveX;
+    float moveY;
+    bool backwards;
+    if (!GetStepToPosition(
+            bot, position, EREDAR_TWINS_ARRIVAL_DISTANCE, nullptr, moveX, moveY, backwards))
+    {
+        return false;
+    }
+
+    return MoveTo(
+        MAP_THE_SUNWELL, moveX, moveY, bot->GetPositionZ(), false, false, false, false,
+        MovementPriority::MOVEMENT_FORCED, true, false);
+}
+
+bool EredarTwinsDispelConflagrationTargetAction::Execute(Event /*event*/)
+{
+    Player* target = FindEredarTwinsStunnedConflagrationTarget(bot);
+    if (!target)
         return false;
 
-    Unit* victim = sacrolash->GetVictim();
-    if (!victim)
-        return false;
+    // Rank 1 Dispel Magic removes one effect, which is all there is to remove. Rank 2 costs the
+    // same, but if a bot has it, it is guaranteed to have rank 1 (but not vice versa).
+    uint32 const spellId = Id(bot->getClass() == CLASS_PALADIN ?
+        SwpSpells::SPELL_CLEANSE : SwpSpells::SPELL_DISPEL_MAGIC_RANK_1);
 
-    constexpr float safeDistance = 10.0f;
-    if (bot->GetDistance2d(victim) >= safeDistance)
-        return false;
-
-    bot->CastStop();
-    return MoveFromGroup(safeDistance);
+    return IsInSpellReach(bot, target, spellId) && botAI->CanCastSpell(spellId, target) &&
+        botAI->CastSpell(spellId, target);
 }

@@ -5,199 +5,234 @@
  */
 
 #include "SWPActions.h"
-#include "CreatureAI.h"
-#include "Playerbots.h"
 #include "EncounterHelpers.h"
-#include "SWPData.h"
+#include "InstanceScript.h"
+#include "Playerbots.h"
+#include "RtiTargetValue.h"
 #include "SWPEncounter_Brut.h"
 #include "SWPEncounter_Felmyst.h"
 #include "SWPEncounter_Kalec.h"
 #include "SWPEncounter_KJ.h"
 #include "SWPEncounter_Muru.h"
 #include "SWPEncounter_Twins.h"
-#include <list>
+#include "SWPInstanceState.h"
+#include "SWPShared.h"
+#include "SWPTriggers.h"
 
 using namespace SwpHelpers;
+using namespace EncounterHelpers;
 
-bool SunwellPlateauResetEncounterStatesAction::Execute(Event /*event*/)
+// Shared
+
+bool SunwellResetEncounterStatesAction::Execute(Event /*event*/)
 {
-    ObjectGuid const guid = bot->GetGUID();
     uint32 const instanceId = bot->GetInstanceId();
-    bool const isMechanicTracker = EncounterHelpers::IsMechanicTrackerBot(bot, SWP_MAP_ID);
 
-    bool didSomething = false;
+    bool reset = false;
 
-    if (!AI_VALUE2(Unit*, "find target", "kalecgos") &&
-        !AI_VALUE2(Unit*, "find target", "sathrovarr the corruptor"))
+    // Kalecgos
+    Action* kalecgosSpreadAction = context->GetAction("kalecgos spread ranged");
+    if (kalecgosSpreadAction && static_cast<KalecgosSpreadRangedAction*>(kalecgosSpreadAction)
+            ->ResetInitialRangedPositionReached())
     {
-        if (isMechanicTracker && kalecgosEncounterStates.erase(instanceId) > 0)
-            didSomething = true;
-
-        if (kalecgosRealmStates.erase(guid) > 0)
-            didSomething = true;
-
-        if (PlayerbotAI::IsTank(bot))
-        {
-            Action* kalecAction = botAI->GetAiObjectContext()->GetAction(
-                "kalecgos disperse ranged");
-            if (kalecAction && static_cast<KalecgosDisperseRangedAction*>(
-                    kalecAction)->ResetInitialRangedPositionReached())
-            {
-                didSomething = true;
-            }
-        }
+        reset = true;
     }
 
-    if (!AI_VALUE2(Unit*, "find target", "brutallus"))
+    Action* kalecgosPetAction = context->GetAction("kalecgos set pet stance");
+    if (kalecgosPetAction &&
+        static_cast<KalecgosSetPetStanceAction*>(kalecgosPetAction)->ResetPetStance())
     {
-        if (bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_BURN)))
-        {
-            bot->RemoveAura(static_cast<uint32>(SwpSpells::SPELL_BURN));
-            didSomething = true;
-        }
-
-        if (PlayerbotAI::IsRanged(bot) && brutallusRangedBurnStates.erase(guid) > 0)
-            didSomething = true;
-
-        if (PlayerbotAI::IsRanged(bot) && ReleaseBrutallusBurnPad(bot))
-            didSomething = true;
-
-        if (isMechanicTracker && brutallusRangedAssignments.erase(instanceId) > 0)
-            didSomething = true;
-
-        if (isMechanicTracker && brutallusRangedBurnPadAssignments.erase(instanceId) > 0)
-            didSomething = true;
-
-        if (PlayerbotAI::IsTank(bot))
-        {
-            Action* brutallusAction = botAI->GetAiObjectContext()->GetAction(
-                "brutallus tanks handle boss");
-            if (brutallusAction && static_cast<BrutallusTanksHandleBossAction*>(
-                    brutallusAction)->ResetInitialPositionReached())
-            {
-                didSomething = true;
-            }
-        }
+        reset = true;
     }
 
-    if (isMechanicTracker && !AI_VALUE2(Unit*, "find target", "felmyst") &&
-        felmystEncounterStates.erase(instanceId) > 0)
+    // Brutallus
+    Action* brutallusAction = context->GetAction("brutallus tanks position and swap");
+    if (brutallusAction && static_cast<BrutallusTanksPositionAndSwapAction*>(brutallusAction)
+            ->ResetMainTankPlacement())
     {
-        didSomething = true;
+        reset = true;
     }
 
-    if (isMechanicTracker && !AI_VALUE2(Unit*, "find target", "grand warlock alythess"))
+    // Felmyst
+    Action* felmystKiteAction = context->GetAction("felmyst kite demonic vapor");
+    if (felmystKiteAction &&
+        static_cast<FelmystKiteDemonicVaporAction*>(felmystKiteAction)->ResetRouteProgress())
     {
-        if (eredarTwinsIncomingConflagrationStates.erase(instanceId) > 0)
-            didSomething = true;
-
-        if (eredarTwinsDpsHoldTimer.erase(instanceId) > 0)
-            didSomething = true;
+        reset = true;
     }
 
-    if (PlayerbotAI::IsTank(bot) && !AI_VALUE2(Unit*, "find target", "grand warlock alythess"))
+    Trigger* felmystTakeoffTrigger = context->GetTrigger("felmyst takeoff is near");
+    if (felmystTakeoffTrigger &&
+        static_cast<FelmystTakeoffIsNearTrigger*>(felmystTakeoffTrigger)->ResetEarlyMove())
     {
-        Action* twinsAction = botAI->GetAiObjectContext()->GetAction(
-            "eredar twins first assist tank move out of blaze");
-        if (twinsAction && static_cast<EredarTwinsFirstAssistTankMoveOutOfBlazeAction*>(
-                twinsAction)->ResetAlythessTankStep())
-        {
-            didSomething = true;
-        }
+        reset = true;
     }
 
-    if (isMechanicTracker && !AI_VALUE2(Unit*, "find target", "m'uru"))
+    Action* felmystPetAction = context->GetAction("felmyst set pet stance");
+    if (felmystPetAction &&
+        static_cast<FelmystSetPetStanceAction*>(felmystPetAction)->ResetPetStance())
     {
-        if (muruDarknessStates.erase(instanceId) > 0)
-            didSomething = true;
-
-        if (muruVoidSentinelTankAssignments.erase(instanceId) > 0)
-            didSomething = true;
+        reset = true;
     }
 
-    if (isMechanicTracker && !AI_VALUE2(Unit*, "find target", "kil'jaeden") &&
-        kiljaedenEncounterStates.erase(instanceId) > 0)
+    // Eredar Twins
+    Action* eredarTwinsTankAction =
+        context->GetAction("eredar twins alythess tank move out of blaze");
+    if (eredarTwinsTankAction &&
+        static_cast<EredarTwinsAlythessTankMoveOutOfBlazeAction*>(eredarTwinsTankAction)
+            ->ResetAlythessTankStep())
     {
-        didSomething = true;
+        reset = true;
     }
 
-    if (isMechanicTracker && !AI_VALUE2(Unit*, "find target", "hand of the deceiver"))
+    Action* eredarTwinsPetAction = context->GetAction("eredar twins set pet stance");
+    if (eredarTwinsPetAction &&
+        static_cast<EredarTwinsSetPetStanceAction*>(eredarTwinsPetAction)->ResetPetStance())
     {
-        if (ResetKiljaedenDragonOrbUserAnnouncement(instanceId))
-            didSomething = true;
-
-        if (kiljaedenHandTankAssignments.erase(instanceId) > 0)
-            didSomething = true;
+        reset = true;
     }
 
-    return didSomething;
+    // M'uru
+    Action* muruRangedAction = context->GetAction("m'uru position ranged by phase");
+    if (muruRangedAction && static_cast<MuruPositionRangedByPhaseAction*>(muruRangedAction)
+            ->ResetEntropiusRangedPositionReached())
+    {
+        reset = true;
+    }
+
+    Action* muruPetAction = context->GetAction("m'uru set pet stance");
+    if (muruPetAction &&
+        static_cast<MuruSetPetStanceAction*>(muruPetAction)->ResetPetStance())
+    {
+        reset = true;
+    }
+
+    // Kil'jaeden
+    // If Kil'jaeden dies while a bot is controlling a dragon, the bot will remain rooted after the
+    // encounter, so an out-of-encounter release is needed.
+    reset |= ReleaseStaleRootFlag(bot);
+
+    if (!IsMechanicTrackerBot(bot, MAP_THE_SUNWELL))
+        return reset;
+
+    reset |= ClearStrategyTargetIcon(
+        bot, RtiTargetValue::skullIndex, { Id(SwpNpcs::NPC_HAND_OF_THE_DECEIVER) });
+
+    reset |= SwpResetInstance(instanceId);
+
+    return reset;
 }
 
-bool SunwellPlateauRemoveProtectiveAuraAction::Execute(Event /*event*/)
+bool SunwellAssignClassRolesAction::Execute(Event /*event*/)
 {
-    if (bot->getClass() == CLASS_MAGE)
-    {
-        bot->RemoveAura(static_cast<uint32>(SwpSpells::SPELL_ICE_BLOCK));
-        return true;
-    }
-    else if (bot->getClass() == CLASS_PALADIN)
-    {
-        bot->RemoveAura(static_cast<uint32>(SwpSpells::SPELL_DIVINE_SHIELD));
-        return true;
-    }
-
-    return false;
+    return UpdateSwpClassRoles(botAI);
 }
 
-bool VolatileFiendKeepEnemyAwayFromGroupAction::Execute(Event /*event*/)
+bool SunwellRemoveAuraAction::Execute(Event /*event*/)
 {
-    constexpr float searchRadius = 25.0f;
-    Unit* volatileFiend = bot->FindNearestCreature(
-        static_cast<uint32>(SwpNpcs::NPC_VOLATILE_FIEND), searchRadius, true);
-    if (!volatileFiend)
+    if (!IsEncounterInProgress(bot, MAP_THE_SUNWELL))
+        return ClearBurnAfterBrutallus() || ClearFireBloomAfterKiljaeden();
+
+    uint32 const spellId = GetCancelableSelfImmunity(bot);
+    if (!spellId)
         return false;
 
-    if (PlayerbotAI::IsTank(bot))
-    {
-        if (AI_VALUE(Unit*, "current target") != volatileFiend)
-            return Attack(volatileFiend);
-    }
-    else
-    {
-        constexpr float safeDistance = 20.0f;
-        float const currentDistance = bot->GetDistance(volatileFiend);
-        if (currentDistance < safeDistance)
-        {
-            bot->CastStop();
-            return MoveAway(volatileFiend, safeDistance - currentDistance);
-        }
-    }
+    bot->RemoveOwnedAura(spellId, ObjectGuid::Empty, 0, AURA_REMOVE_BY_CANCEL);
+    return true;
+}
 
-    return false;
+// It is Blizzlike for Burn to persist after the kill, but bots will murder the raid without a
+// dedicated non-combat strategy for it. It's not enjoyable to wait the Burn out, so just clear it.
+bool SunwellRemoveAuraAction::ClearBurnAfterBrutallus()
+{
+    if (!HasBrutallusBurnInDeadScar(bot))
+        return false;
+
+    bot->RemoveAura(Id(SwpSpells::SPELL_BURN));
+    return true;
+}
+
+// It is also Blizzlike for Fire Bloom to persist after the kill, and it keeps hitting allies within
+// 10 yd for up to 20s.
+bool SunwellRemoveAuraAction::ClearFireBloomAfterKiljaeden()
+{
+    if (!HasKiljaedenFireBloomNearSunwell(bot))
+        return false;
+
+    bot->RemoveAura(Id(SwpSpells::SPELL_FIRE_BLOOM));
+    return true;
+}
+
+bool SunwellRemoveDebuffWithImmunityAction::Execute(Event /*event*/)
+{
+    uint32 const spellId = GetSelfImmunitySpell(bot);
+    return spellId && botAI->CanCastSpell(spellId, bot) && botAI->CastSpell(spellId, bot);
+}
+
+bool SunwellMisdirectToMainTankAction::Execute(Event /*event*/)
+{
+    Unit* boss = GetSwpBoss(bot, _boss);
+    if (!boss)
+        return false;
+
+    Player* mainTank = GetGroupMainTank(bot);
+    if (!mainTank || !mainTank->IsAlive())
+        return false;
+
+    return MisdirectToTank(botAI, boss, mainTank);
+}
+
+// Trash
+
+bool VolatileFiendInterceptAction::Execute(Event /*event*/)
+{
+    Creature* fiend = GetNearestVolatileFiend(botAI);
+    if (!fiend || !fiend->IsSummon() || AI_VALUE(Unit*, "current target") == fiend)
+        return false;
+
+    return Attack(fiend);
+}
+
+bool VolatileFiendInterceptAction::isUseful()
+{
+    return IsVolatileFiendInterceptor(bot);
+}
+
+bool VolatileFiendMoveAwayAction::Execute(Event /*event*/)
+{
+    Creature* fiend = GetNearestVolatileFiend(botAI);
+    if (!fiend)
+        return false;
+
+    float const distanceToFiend = bot->GetExactDist(fiend);
+    if (distanceToFiend >= VOLATILE_FIEND_CLEARANCE)
+        return false;
+
+    bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+    return MoveAway(fiend, VOLATILE_FIEND_CLEARANCE - distanceToFiend);
+}
+
+bool VolatileFiendMoveAwayAction::isUseful()
+{
+    return !PlayerbotAI::IsTank(bot);
 }
 
 bool ApocalypseGuardAttackWithHolyMagicAction::Execute(Event /*event*/)
 {
-    Unit* target = nullptr;
-    constexpr float searchRadius = 40.0f;
-    std::list<Creature*> apocalypseGuards;
-    bot->GetCreatureListWithEntryInGrid(
-        apocalypseGuards, static_cast<uint32>(SwpNpcs::NPC_APOCALYPSE_GUARD), searchRadius);
+    Unit* guard = GetInfernalDefenseGuard(botAI);
+    if (!guard)
+        return false;
 
-    for (Creature* apocalypseGuard : apocalypseGuards)
+    bool const isPriest = bot->getClass() == CLASS_PRIEST;
+    uint32 const spellId = AI_VALUE2(uint32, "spell id", isPriest ? "smite" : "exorcism");
+    if (!IsInSpellReach(bot, guard, spellId))
+        return false;
+
+    if (isPriest && bot->HasAura(Id(SwpSpells::SPELL_SHADOWFORM)))
     {
-        if (!apocalypseGuard || !apocalypseGuard->IsAlive() ||
-            !apocalypseGuard->HasAura(static_cast<uint32>(SwpSpells::SPELL_INFERNAL_DEFENSE)))
-        {
-            continue;
-        }
-
-        if (!target || apocalypseGuard->GetGUID() < target->GetGUID())
-            target = apocalypseGuard;
+        bot->RemoveOwnedAura(
+            Id(SwpSpells::SPELL_SHADOWFORM), ObjectGuid::Empty, 0, AURA_REMOVE_BY_CANCEL);
     }
 
-    if (bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_SHADOWFORM)))
-        bot->RemoveAura(static_cast<uint32>(SwpSpells::SPELL_SHADOWFORM));
-
-    return botAI->CanCastSpell("smite", target) && botAI->CastSpell("smite", target);
+    return botAI->CanCastSpell(spellId, guard) && botAI->CastSpell(spellId, guard);
 }

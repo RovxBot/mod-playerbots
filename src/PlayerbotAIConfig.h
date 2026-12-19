@@ -110,7 +110,7 @@ public:
     bool EnableICCBuffs;
     bool AllowAccountBots, AllowGuildBots, AllowTrustedAccountBots;
     bool RandomBotGuildNearby, RandomBotInvitePlayer, InviteChat;
-    uint32 GlobalCoolDown, ReactDelay, MaxWaitForMove, DisableMoveSplinePath, MaxMovementSearchTime, ExpireActionTime,
+    uint32 GlobalCoolDown, ReactDelay, MaxWaitForMove, DisableMoveSplinePath, ExpireActionTime,
         DispelAuraDuration, PassiveDelay, RepeatDelay, ErrorDelay, RpgDelay, SitDelay, ReturnDelay, LootDelay;
     bool DynamicReactDelay;
     float SightDistance, SpellDistance, ReactDistance, GrindDistance, LootDistance, ShootDistance, FleeDistance,
@@ -163,6 +163,7 @@ public:
     float RandomGearLoweringChance;
     int32 RandomGearQualityLimit;
     int32 RandomGearScoreLimit;
+    float RandomGearScoreRatio;
     bool PreferClassArmorType;
     bool PreferredSpecWeapons;
     float RandomBotMinLevelChance, RandomBotMaxLevelChance;
@@ -407,6 +408,9 @@ public:
     float ProfessionAuctionPriceMultiplier;
     float RpgTargetSearchDistance;
     bool CollectDetailedQuestStats;
+    bool EnableTravelNodes;
+    uint32 TravelNodeProbeSteps;
+    float TravelNodeDirectDistance;
     std::unordered_map<NewRpgStatus, uint32> RpgStatusProbWeight;
     bool SyncLevelWithPlayers;
     bool RandomBotConcentrateInPlayerZone;

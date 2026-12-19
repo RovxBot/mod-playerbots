@@ -2086,16 +2086,11 @@ bool RandomPlayerbotMgr::RandomTeleport(Player* bot, std::vector<WorldLocation>&
             break;
         }
 
-        bot->GetMotionMaster()->Clear();
-        botAI->Reset(true);
-        bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
-        if (!bot->TeleportTo(loc.GetMapId(), x, y, z, 0))
+        if (!botAI->TeleportTo(WorldLocation(loc.GetMapId(), x, y, z, loc.GetOrientation()), true))
             continue;
 
         if (hearth)
             bot->SetHomebind(loc, zone->ID);
-
-        bot->SendMovementFlagUpdate();
 
         if (pmo)
             pmo->finish();

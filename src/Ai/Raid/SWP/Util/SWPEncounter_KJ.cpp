@@ -5,115 +5,163 @@
  */
 
 #include "SWPEncounter_KJ.h"
+#include "EncounterHelpers.h"
+#include "InstanceScript.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
-#include "SpellHistory.h"
-#include "Timer.h"
+#include "SWPInstanceState.h"
+#include "SWPShared.h"
+#include "Spell.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <map>
+#include <string>
+
+using namespace EncounterHelpers;
 
 namespace SwpHelpers
 {
 
-// Note: Kil'jaeden's CombatReach is 15.0f
-
 namespace
 {
 
-float GetCenteredArcSlotAngleOffset(uint8 slotIndex, uint8 slotCount, float arcWidth)
+GuidVector const& GetKiljaedenAdds(Player* bot)
 {
-    if (slotCount <= 1)
-        return 0.0f;
+    return GetInstanceObjectList(
+        SwpState(bot->GetInstanceId()).kiljaedenAdds, KILJAEDEN_ADD_CACHE_INTERVAL_MS, bot,
+        FindKiljaedenAddGuids);
+}
 
-    float const angleStep = arcWidth / static_cast<float>(slotCount - 1);
-    if (slotCount % 2 == 1)
+Unit* FindKiljaedenHand(std::vector<Unit*> const& hands, KiljaedenHand which)
+{
+    for (Unit* hand : hands)
     {
-        if (slotIndex == 0)
-            return 0.0f;
-
-        uint8 const stepIndex = (slotIndex + 1) / 2;
-        float angleOffset = angleStep * stepIndex;
-        if (slotIndex % 2 == 0)
-            angleOffset = -angleOffset;
-
-        return angleOffset;
+        if (GetKiljaedenHandIdentity(hand) == which)
+            return hand;
     }
 
-    float const halfStep = angleStep / 2.0f;
-    uint8 const pairIndex = slotIndex / 2;
-    float angleOffset = halfStep + angleStep * pairIndex;
-    if (slotIndex % 2 == 1)
-        angleOffset = -angleOffset;
-
-    return angleOffset;
+    return nullptr;
 }
 
-uint32 GetDragonManualCooldown(uint32 spellId)
+Unit* GetKiljaedenHand(PlayerbotAI* botAI, KiljaedenHand which)
 {
-    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
-    if (!spellInfo)
-        return 1000;
-
-    uint32 cooldownMs = spellInfo->GetRecoveryTime();
-    if (spellInfo->CategoryRecoveryTime > cooldownMs)
-        cooldownMs = spellInfo->CategoryRecoveryTime;
-    if (spellInfo->StartRecoveryTime > cooldownMs)
-        cooldownMs = spellInfo->StartRecoveryTime;
-
-    return cooldownMs ? cooldownMs : 1000;
+    return FindKiljaedenHand(GetKiljaedenHands(botAI), which);
 }
 
-bool IsDragonGroupTarget(Player* bot, Player* member)
+// A stun or silence that lets a bot control a side Hand (west or east) out of melee range. The
+// shortest range is Hammer of Justice, and holy paladins will move into range to cast it.
+bool CanControlKiljaedenSideHand(Player* member)
 {
-    return member && member->IsAlive() && member != bot &&
-        member->GetMapId() == SWP_MAP_ID && !PlayerbotAI::IsTank(member);
-}
-
-uint32 GetDragonAppliedAuraSpell(uint32 spellId)
-{
-    switch (spellId)
+    switch (member->getClass())
     {
-        case static_cast<uint32>(SwpSpells::SPELL_DRAGON_BREATH_HASTE):
-            return static_cast<uint32>(SwpSpells::SPELL_DRAGON_BREATH_HASTE);
-
-        case static_cast<uint32>(SwpSpells::SPELL_DRAGON_BREATH_REVITALIZE):
-            return static_cast<uint32>(SwpSpells::SPELL_DRAGON_BREATH_REVITALIZE);
-
+        case CLASS_DEATH_KNIGHT:
+            return member->HasSpell(Id(SwpSpells::SPELL_STRANGULATE));
+        case CLASS_HUNTER:
+            return member->HasSpell(Id(SwpSpells::SPELL_SILENCING_SHOT));
+        case CLASS_PALADIN:
+            return PlayerbotAI::IsHeal(member);
+        case CLASS_PRIEST:
+            return member->HasSpell(Id(SwpSpells::SPELL_SILENCE));
+        case CLASS_WARLOCK:
+            // Having rank 1 means the warlock has the talent. The cast itself still uses the
+            // highest rank known.
+            return member->HasSpell(Id(SwpSpells::SPELL_SHADOWFURY_RANK_1));
         default:
-            return 0;
+            return false;
     }
 }
 
-bool HasAuraFromDragon(Player* member, uint32 spellId)
+void BuildKiljaedenHandsPlan(PlayerbotAI* botAI, KiljaedenHandsPlan& plan)
 {
-    uint32 const auraSpellId = GetDragonAppliedAuraSpell(spellId);
-    return auraSpellId && member && member->HasAura(auraSpellId);
+    plan.isBuilt = true;
+
+    Player* bot = botAI->GetBot();
+    Group* group = bot->GetGroup();
+    if (!group)
+        return;
+
+    Player* eastTank = GetGroupMainTank(bot);
+    Player* centerTank = GetGroupAssistTank(bot, 0);
+    Player* westTank = GetGroupAssistTank(bot, 1);
+    if (eastTank && centerTank && westTank)
+    {
+        // Hands are in kill order, so the main tank holds the last one to try to have some rage
+        // remaining to pick up Kil'jaeden.
+        plan.tanks = { centerTank->GetGUID(), westTank->GetGUID(), eastTank->GetGUID() };
+        for (uint8 index = 0; index < KILJAEDEN_HAND_COUNT; ++index)
+            plan.handControlAssignments[plan.tanks[index]] = static_cast<KiljaedenHand>(index);
+    }
+
+    uint8 misdirectCount = 0;
+    std::array<uint8, MAX_CLASSES> sideHandClassCounts = {};
+    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+    {
+        Player* member = ref->GetSource();
+        if (!member || !member->IsAlive() || !bot->IsInMap(member) || !GET_PLAYERBOT_AI(member))
+            continue;
+
+        // A tank stuns or silences the Hand it tanks when there are three tanks (above), and
+        // otherwise any Hand in reach.
+        if (PlayerbotAI::IsTank(member))
+            continue;
+
+        ObjectGuid const guid = member->GetGUID();
+        uint8 const memberClass = member->getClass();
+        if (memberClass == CLASS_HUNTER)
+        {
+            plan.misdirectAssignments[guid] =
+                static_cast<KiljaedenHand>(misdirectCount++ % KILJAEDEN_HAND_COUNT);
+        }
+
+        if (CanControlKiljaedenSideHand(member))
+        {
+            // Assign class by class in group order: the 1st on the east Hand (the last to die),
+            // the 2nd on the west Hand, and so on.
+            uint8& count = sideHandClassCounts[memberClass];
+            plan.handControlAssignments[guid] =
+                count++ % 2 == 0 ? KiljaedenHand::East : KiljaedenHand::West;
+        }
+        else if (PlayerbotAI::IsMelee(member))
+        {
+            // Melee dps (other than DKs) use their stuns/silences on the skulled Hand (in practice,
+            // their target). DKs use Strangulate on the east/west Hands.
+            plan.skullHandMelee.insert(guid);
+        }
+    }
 }
 
-float GetRangedSlotAngle(uint8 slotIndex)
+KiljaedenHandsPlan const& GetKiljaedenHandsPlan(PlayerbotAI* botAI)
 {
-    Position position;
-    if (!TryGetKiljaedenRangedSlotPosition(slotIndex, position))
-        return 0.0f;
+    KiljaedenHandsPlan& plan = KiljaedenState(botAI->GetBot()->GetInstanceId()).handsPlan;
+    if (!plan.isBuilt && !GetKiljaedenHands(botAI).empty())
+        BuildKiljaedenHandsPlan(botAI, plan);
 
-    return Position::NormalizeOrientation(std::atan2(
-        position.GetPositionY() - KILJAEDEN_CENTER_POSITION.GetPositionY(),
-        position.GetPositionX() - KILJAEDEN_CENTER_POSITION.GetPositionX()));
+    return plan;
 }
 
-bool IsRangedSlotSafeFromArmageddons(
+bool IsOutsideArmageddons(
     Position const& position, std::vector<KiljaedenArmageddon> const& armageddons)
 {
     for (KiljaedenArmageddon const& armageddon : armageddons)
     {
-        if (position.GetExactDist2d(
-                armageddon.destination.GetPositionX(),
-                armageddon.destination.GetPositionY()) < armageddon.safeDistance)
-        {
+        if (position.GetExactDist2d(armageddon.destination) < ARMAGEDDON_CLEARANCE)
             return false;
-        }
     }
 
+    return true;
+}
+
+bool ShouldRebuildKiljaedenAssignments(std::optional<uint32>& lastRebuildMs, uint32 intervalMs)
+{
+    uint32 const now = getMSTime();
+    if (lastRebuildMs && getMSTimeDiff(*lastRebuildMs, now) < intervalMs)
+        return false;
+
+    lastRebuildMs = now;
     return true;
 }
 
@@ -124,177 +172,365 @@ float GetNearestArmageddonDistance(
 
     for (KiljaedenArmageddon const& armageddon : armageddons)
     {
-        nearestDistance = std::min(nearestDistance, position.GetExactDist2d(
-            armageddon.destination.GetPositionX(),
-            armageddon.destination.GetPositionY()));
+        nearestDistance = std::min(
+            nearestDistance, position.GetExactDist2d(armageddon.destination));
     }
 
     return nearestDistance;
 }
 
-} // end anonymous namespace
-
-Position const KILJAEDEN_TANK_POSITION =     { 1704.729f, 634.891f, 27.787f };
-Position const KILJAEDEN_S_MELEE_POSITION =  { 1689.487f, 632.119f, 27.823f };
-Position const KILJAEDEN_E_MELEE_POSITION =  { 1700.542f, 619.589f, 27.786f };
-Position const KILJAEDEN_DARKNESS_POSITION = { 1709.768f, 642.241f, 27.706f };
-Position const KILJAEDEN_CENTER_POSITION =   { 1698.450f, 628.030f, 28.199f };
-
-std::array<uint32, 4> const KILJAEDEN_DRAGON_ORB_ENTRIES =
+// A point on the ring around Kil'jaeden to aim for when the straight line to the destination would
+// pass through his Knockback: a little past the bot's tangent to the ring, on the side nearer the
+// destination.
+bool TryGetKiljaedenDetourPoint(Player* bot, Position const& destination, Position& detourPoint)
 {
-    static_cast<uint32>(SwpObjects::GO_DRAGON_ORB_1),
-    static_cast<uint32>(SwpObjects::GO_DRAGON_ORB_2),
-    static_cast<uint32>(SwpObjects::GO_DRAGON_ORB_3),
-    static_cast<uint32>(SwpObjects::GO_DRAGON_ORB_4),
-};
-
-std::unordered_set<ObjectGuid> kiljaedenTrackedArmageddonTargets;
-
-std::unordered_map<uint32, KiljaedenEncounterState> kiljaedenEncounterStates;
-
-std::unordered_map<uint32, std::array<ObjectGuid, 3>> kiljaedenHandTankAssignments;
-
-std::unordered_map<ObjectGuid::LowType, uint32> kiljaedenDragonOrbUseTimes;
-
-void AddKiljaedenArmageddon(
-    uint32 instanceId, Position const& destination, uint32 durationMs, float safeDistance)
-{
-    if (!durationMs || safeDistance <= 0.0f)
-        return;
-
-    uint32 const now = getMSTime();
-    PruneExpiredKiljaedenArmageddons(instanceId);
-
-    KiljaedenArmageddon armageddon;
-    armageddon.destination = destination;
-    armageddon.expireMs = now + durationMs;
-    armageddon.safeDistance = safeDistance;
-    kiljaedenEncounterStates[instanceId].armageddons.push_back(armageddon);
-}
-
-bool TryGetKiljaedenNearestArmageddon(Player* bot, KiljaedenArmageddon& armageddon)
-{
-    PruneExpiredKiljaedenArmageddons(bot->GetInstanceId());
-    auto const stateItr = kiljaedenEncounterStates.find(bot->GetInstanceId());
-    if (stateItr == kiljaedenEncounterStates.end())
+    if (!IsLineThroughKiljaedenKnockback(*bot, destination))
         return false;
 
-    bool foundArmageddon = false;
-    float bestDistance = 0.0f;
+    Position const& center = SUNWELL_CENTER_POSITION;
+    float const radius = KILJAEDEN_KNOCKBACK_CLEARANCE;
+    float const botDistance = std::max(bot->GetExactDist2d(center), radius);
+    float const botAngle = center.GetAngle(bot);
+    float const arc = Position::NormalizeOrientation(center.GetAngle(&destination) - botAngle);
+    float const turn = arc <= static_cast<float>(M_PI) ? 1.0f : -1.0f;
+    float const angle =
+        botAngle + turn * (std::acos(radius / botDistance) + KILJAEDEN_ROUTE_LEAD_ANGLE);
 
-    for (KiljaedenArmageddon const& candidate : stateItr->second.armageddons)
+    detourPoint = Position(
+        center.GetPositionX() + std::cos(angle) * radius,
+        center.GetPositionY() + std::sin(angle) * radius, bot->GetPositionZ());
+    return true;
+}
+
+bool SayKiljaedenDragonOrbUser(PlayerbotAI* botAI, ClassRoleChoice const& choice, bool isHandover)
+{
+    std::string text;
+    if (choice.guid.IsEmpty())
     {
-        float const distance = bot->GetExactDist2d(
-            candidate.destination.GetPositionX(), candidate.destination.GetPositionY());
-        if (distance >= candidate.safeDistance)
-            continue;
+        text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
+            "kiljaeden_no_designated_dragon_orb_user",
+            "No bot has an assistant flag, and therefore a player must control the dragons. If you "
+            "would like a bot to control the dragons, please set the assistant flag for a bot.",
+            {});
+    }
+    else
+    {
+        Player* orbUser = ObjectAccessor::GetPlayer(*botAI->GetBot(), choice.guid);
+        if (!orbUser)
+            return false;
 
-        if (!foundArmageddon || distance < bestDistance)
+        std::map<std::string, std::string> placeholders = { { "%bot", orbUser->GetName() } };
+        if (isHandover)
         {
-            armageddon = candidate;
-            bestDistance = distance;
-            foundArmageddon = true;
+            text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                "kiljaeden_dragon_orb_user_handover", "%bot takes over as the dragon orb user.",
+                placeholders);
+        }
+        else
+        {
+            text = PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                "kiljaeden_designated_dragon_orb_user",
+                "%bot is the first assistant bot and the designated dragon orb user. If you would "
+                "like only players to control dragons, please remove assistant flags from all "
+                "bots.",
+                placeholders);
         }
     }
 
-    return foundArmageddon;
+    return botAI->SayToRaid(text);
+}
+
+// Spell::TriggerGlobalCooldown's rule for a charmed caster, which a triggered cast skips.
+uint32 GetManualCastGlobalCooldown(uint32 spellId)
+{
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+    if (!spellInfo)
+        return MIN_GLOBAL_COOLDOWN_MS;
+
+    if (spellInfo->StartRecoveryTime)
+        return spellInfo->StartRecoveryTime;
+
+    return spellInfo->GetRecoveryTime() ? 0 : MIN_GLOBAL_COOLDOWN_MS;
+}
+
+bool IsDragonGroupTarget(Player* bot, Player* member)
+{
+    return member && member != bot && member->IsAlive() &&
+        bot->IsInMap(member) && !PlayerbotAI::IsTank(member);
+}
+
+bool HasAuraFromDragon(Player* member, uint32 spellId)
+{
+    return spellId && member && member->HasAura(spellId);
+}
+
+} // end anonymous namespace
+
+GuidVector FindKiljaedenAddGuids(Player* bot)
+{
+    GuidVector guids = FindCreatureGuidsAround(
+        bot, SUNWELL_CENTER_POSITION, KILJAEDEN_ADD_SEARCH_RADIUS,
+        { Id(SwpNpcs::NPC_HAND_OF_THE_DECEIVER), Id(SwpNpcs::NPC_SINISTER_REFLECTION) });
+    std::sort(guids.begin(), guids.end());
+    return guids;
+}
+
+std::vector<Unit*> GetKiljaedenHands(PlayerbotAI* botAI)
+{
+    std::vector<Unit*> hands;
+    for (ObjectGuid const& guid : GetKiljaedenAdds(botAI->GetBot()))
+    {
+        if (guid.GetEntry() != Id(SwpNpcs::NPC_HAND_OF_THE_DECEIVER))
+            continue;
+
+        Unit* hand = botAI->GetUnit(guid);
+        if (hand && hand->IsAlive())
+            hands.push_back(hand);
+    }
+
+    return hands;
+}
+
+// Read during the encounter only, where no living Hand means the last one has died. Kil'jaeden is
+// summoned when the last one dies but engages 11s later.
+bool AreKiljaedenHandsDefeated(Player* bot)
+{
+    for (ObjectGuid const& guid : GetKiljaedenAdds(bot))
+    {
+        if (guid.GetEntry() != Id(SwpNpcs::NPC_HAND_OF_THE_DECEIVER))
+            continue;
+
+        Creature* hand = ObjectAccessor::GetCreature(*bot, guid);
+        if (hand && hand->IsAlive())
+            return false;
+    }
+
+    return true;
+}
+
+Creature* GetNearestSinisterReflection(Player* bot)
+{
+    Creature* nearest = nullptr;
+    float nearestDistance = std::numeric_limits<float>::max();
+    for (ObjectGuid const& guid : GetKiljaedenAdds(bot))
+    {
+        if (guid.GetEntry() != Id(SwpNpcs::NPC_SINISTER_REFLECTION))
+            continue;
+
+        Creature* reflection = ObjectAccessor::GetCreature(*bot, guid);
+        if (!reflection || !reflection->IsAlive())
+            continue;
+
+        float const distance = bot->GetDistance(reflection);
+        if (distance < nearestDistance)
+        {
+            nearestDistance = distance;
+            nearest = reflection;
+        }
+    }
+
+    return nearest;
+}
+
+bool IsKiljaedenHandControlClaimed(Unit* hand)
+{
+    KiljaedenEncounterState* state = FindKiljaedenState(hand->GetInstanceId());
+    if (!state)
+        return false;
+
+    auto const claimItr = state->handControlClaims.find(hand->GetGUID());
+    if (claimItr == state->handControlClaims.end())
+        return false;
+
+    if (getMSTimeDiff(claimItr->second, getMSTime()) < HAND_CONTROL_CLAIM_MS)
+        return true;
+
+    state->handControlClaims.erase(claimItr);
+    return false;
+}
+
+void ClaimKiljaedenHandControl(Unit* hand)
+{
+    KiljaedenState(hand->GetInstanceId()).handControlClaims[hand->GetGUID()] = getMSTime();
+}
+
+std::optional<KiljaedenHand> GetKiljaedenHandIdentity(Unit* hand)
+{
+    Creature* creature = hand ? hand->ToCreature() : nullptr;
+    if (!creature || creature->GetEntry() != Id(SwpNpcs::NPC_HAND_OF_THE_DECEIVER))
+        return std::nullopt;
+
+    Position const& home = creature->GetHomePosition();
+    for (uint8 index = 0; index < KILJAEDEN_HAND_COUNT; ++index)
+    {
+        if (home.GetExactDist2d(KILJAEDEN_HAND_SPAWN_POSITIONS[index]) <= HAND_SPAWN_TOLERANCE)
+            return static_cast<KiljaedenHand>(index);
+    }
+
+    return std::nullopt;
+}
+
+// The Hand being killed: the first living one in kill order, which the tracker marks with skull.
+Unit* GetKiljaedenSkullHand(PlayerbotAI* botAI)
+{
+    Unit* skullHand = nullptr;
+    uint8 skullIndex = KILJAEDEN_HAND_COUNT;
+    for (Unit* hand : GetKiljaedenHands(botAI))
+    {
+        std::optional<KiljaedenHand> const which = GetKiljaedenHandIdentity(hand);
+        uint8 const index = which ? static_cast<uint8>(*which) : KILJAEDEN_HAND_COUNT;
+        if (!skullHand || index < skullIndex)
+        {
+            skullHand = hand;
+            skullIndex = index;
+        }
+    }
+
+    return skullHand;
+}
+
+bool AreKiljaedenHandTanksAssigned(PlayerbotAI* botAI)
+{
+    return !GetKiljaedenHandsPlan(botAI).tanks[0].IsEmpty();
+}
+
+Player* GetKiljaedenHandTank(PlayerbotAI* botAI, KiljaedenHand which)
+{
+    ObjectGuid const guid = GetKiljaedenHandsPlan(botAI).tanks[static_cast<uint8>(which)];
+    if (guid.IsEmpty())
+        return nullptr;
+
+    Player* tank = ObjectAccessor::GetPlayer(*botAI->GetBot(), guid);
+    return tank && tank->IsAlive() ? tank : nullptr;
+}
+
+// Hunters misdirect in kill order, so the first hunter misdirects to the first assist tank, the
+// second to the second assist tank, and the third to the main tank.
+bool TryGetKiljaedenMisdirect(PlayerbotAI* botAI, Unit*& hand, Player*& tank)
+{
+    KiljaedenHandsPlan const& plan = GetKiljaedenHandsPlan(botAI);
+    auto const assignmentItr = plan.misdirectAssignments.find(botAI->GetBot()->GetGUID());
+    if (assignmentItr == plan.misdirectAssignments.end())
+        return false;
+
+    hand = GetKiljaedenHand(botAI, assignmentItr->second);
+    tank = GetKiljaedenHandTank(botAI, assignmentItr->second);
+    return hand && tank;
+}
+
+Unit* GetKiljaedenTankedHand(PlayerbotAI* botAI)
+{
+    std::array<ObjectGuid, KILJAEDEN_HAND_COUNT> const& tanks =
+        GetKiljaedenHandsPlan(botAI).tanks;
+    ObjectGuid const guid = botAI->GetBot()->GetGUID();
+    for (uint8 index = 0; index < KILJAEDEN_HAND_COUNT; ++index)
+    {
+        if (tanks[index] == guid)
+            return GetKiljaedenHand(botAI, static_cast<KiljaedenHand>(index));
+    }
+
+    return nullptr;
+}
+
+bool TryGetKiljaedenControlledHand(PlayerbotAI* botAI, Unit*& hand)
+{
+    hand = nullptr;
+    KiljaedenHandsPlan const& plan = GetKiljaedenHandsPlan(botAI);
+    ObjectGuid const guid = botAI->GetBot()->GetGUID();
+    if (plan.skullHandMelee.contains(guid))
+    {
+        hand = GetKiljaedenSkullHand(botAI);
+        return true;
+    }
+
+    auto const assignmentItr = plan.handControlAssignments.find(guid);
+    if (assignmentItr == plan.handControlAssignments.end())
+        return false;
+
+    std::vector<Unit*> const hands = GetKiljaedenHands(botAI);
+    for (uint8 index = static_cast<uint8>(assignmentItr->second); index < KILJAEDEN_HAND_COUNT;
+         ++index)
+    {
+        hand = FindKiljaedenHand(hands, static_cast<KiljaedenHand>(index));
+        if (hand)
+            return true;
+    }
+
+    hand = GetKiljaedenSkullHand(botAI);
+    return true;
+}
+
+void AddKiljaedenArmageddon(uint32 instanceId, Position const& destination)
+{
+    PruneExpiredKiljaedenArmageddons(instanceId);
+    KiljaedenState(instanceId).armageddons.push_back({ destination, getMSTime() });
+}
+
+bool IsOutsideKiljaedenArmageddons(uint32 instanceId, Position const& position, uint32 minAgeMs)
+{
+    KiljaedenEncounterState const* state = FindKiljaedenState(instanceId);
+    if (!state)
+        return true;
+
+    uint32 const now = getMSTime();
+    for (KiljaedenArmageddon const& armageddon : state->armageddons)
+    {
+        if (getMSTimeDiff(armageddon.recordedMs, now) >= minAgeMs &&
+            position.GetExactDist2d(armageddon.destination) < ARMAGEDDON_CLEARANCE)
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 void PruneExpiredKiljaedenArmageddons(uint32 instanceId)
 {
-    auto const stateItr = kiljaedenEncounterStates.find(instanceId);
-    if (stateItr == kiljaedenEncounterStates.end())
+    KiljaedenEncounterState* state = FindKiljaedenState(instanceId);
+    if (!state)
         return;
 
     uint32 const now = getMSTime();
-    std::vector<KiljaedenArmageddon>& armageddons = stateItr->second.armageddons;
-    armageddons.erase(std::remove_if(armageddons.begin(), armageddons.end(),
-        [now](KiljaedenArmageddon const& armageddon) {
-            return !armageddon.expireMs || armageddon.expireMs <= now;
-        }), armageddons.end());
-}
-
-bool TryGetKiljaedenRangedSlotPosition(uint8 slotIndex, Position& position)
-{
-    if (slotIndex >= KILJAEDEN_TOTAL_RANGED_SLOT_COUNT)
-        return false;
-
-    float radius = KILJAEDEN_OUTER_RANGED_RADIUS;
-    uint8 localSlotIndex = slotIndex;
-    uint8 slotCount = KILJAEDEN_OUTER_RANGED_SLOT_COUNT;
-
-    if (slotIndex < KILJAEDEN_INNER_RANGED_SLOT_COUNT)
-    {
-        radius = KILJAEDEN_INNER_RANGED_RADIUS;
-        slotCount = KILJAEDEN_INNER_RANGED_SLOT_COUNT;
-    }
-    else
-    {
-        localSlotIndex -= KILJAEDEN_INNER_RANGED_SLOT_COUNT;
-    }
-
-    float const angleOffset = GetCenteredArcSlotAngleOffset(localSlotIndex, slotCount, M_PI);
-    float const angle = Position::NormalizeOrientation(
-        KILJAEDEN_RANGED_ARC_ORIENTATION + angleOffset);
-
-    Position const& center = KILJAEDEN_CENTER_POSITION;
-    float const positionX = center.GetPositionX() + std::cos(angle) * radius;
-    float const positionY = center.GetPositionY() + std::sin(angle) * radius;
-
-    position = Position{ positionX, positionY, center.GetPositionZ() };
-    return true;
+    std::erase_if(state->armageddons, [now](KiljaedenArmageddon const& armageddon) {
+        return getMSTimeDiff(armageddon.recordedMs, now) >= ARMAGEDDON_AVOIDANCE_DURATION_MS;
+    });
 }
 
 void EnsureKiljaedenRangedAssignments(Player* bot)
 {
     Group* group = bot->GetGroup();
-    if (!group || bot->GetMapId() != SWP_MAP_ID)
+    if (!group)
         return;
 
-    auto& assignments = kiljaedenEncounterStates[bot->GetInstanceId()].rangedAssignments;
-
-    std::vector<ObjectGuid> invalidAssignments;
-    for (auto const& assignment : assignments)
+    KiljaedenEncounterState& state = KiljaedenState(bot->GetInstanceId());
+    if (!ShouldRebuildKiljaedenAssignments(
+            state.rangedAssignmentRebuildMs, KILJAEDEN_RANGED_ASSIGNMENT_REBUILD_INTERVAL_MS))
     {
-        bool found = false;
-        for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-        {
-            Player* member = ref->GetSource();
-            if (!member || member->GetGUID() != assignment.first)
-                continue;
-
-            found = member->GetMapId() == SWP_MAP_ID &&
-                PlayerbotAI::IsRanged(member) && GET_PLAYERBOT_AI(member);
-
-            break;
-        }
-
-        if (!found)
-            invalidAssignments.push_back(assignment.first);
+        return;
     }
 
-    for (ObjectGuid const& guid : invalidAssignments)
-        assignments.erase(guid);
+    auto& assignments = state.rangedAssignments;
+    std::erase_if(assignments, [bot](auto const& assignment)
+    {
+        Player* member = ObjectAccessor::GetPlayer(*bot, assignment.first);
+        return !member || !bot->IsInSameRaidWith(member) || !GET_PLAYERBOT_AI(member) ||
+            !PlayerbotAI::IsRanged(member);
+    });
 
-    std::array<bool, KILJAEDEN_TOTAL_RANGED_SLOT_COUNT> usedSlots = {};
+    std::array<uint8, KILJAEDEN_TOTAL_RANGED_SLOT_COUNT> slotCounts = {};
     for (auto const& assignment : assignments)
     {
         if (assignment.second < KILJAEDEN_TOTAL_RANGED_SLOT_COUNT)
-            usedSlots[assignment.second] = true;
+            ++slotCounts[assignment.second];
     }
 
-    auto const assignNextOpenSlot = [&](Player* member)
+    auto const assignNextSlot = [&](Player* member)
     {
-        for (uint8 slotIndex = 0; slotIndex < KILJAEDEN_TOTAL_RANGED_SLOT_COUNT;
-             ++slotIndex)
-        {
-            if (usedSlots[slotIndex])
-                continue;
-
-            assignments[member->GetGUID()] = slotIndex;
-            usedSlots[slotIndex] = true;
-            return;
-        }
+        uint8 const slotIndex = static_cast<uint8>(std::distance(
+            slotCounts.begin(), std::min_element(slotCounts.begin(), slotCounts.end())));
+        assignments[member->GetGUID()] = slotIndex;
+        ++slotCounts[slotIndex];
     };
 
     std::vector<Player*> healers;
@@ -303,13 +539,13 @@ void EnsureKiljaedenRangedAssignments(Player* bot)
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member->GetMapId() != SWP_MAP_ID || !PlayerbotAI::IsRanged(member) ||
-            !GET_PLAYERBOT_AI(member))
+        if (!member || !bot->IsInMap(member) || !GET_PLAYERBOT_AI(member) ||
+            !PlayerbotAI::IsRanged(member))
         {
             continue;
         }
 
-        if (assignments.find(member->GetGUID()) != assignments.end())
+        if (assignments.contains(member->GetGUID()))
             continue;
 
         if (PlayerbotAI::IsHeal(member))
@@ -328,19 +564,27 @@ void EnsureKiljaedenRangedAssignments(Player* bot)
     sortByGuid(rangedDamage);
 
     for (Player* member : healers)
-        assignNextOpenSlot(member);
+        assignNextSlot(member);
 
     for (Player* member : rangedDamage)
-        assignNextOpenSlot(member);
+        assignNextSlot(member);
 }
 
+// A ranged bot whose slot is within ARMAGEDDON_CLEARANCE of where an Armageddon will land moves to
+// the free slot nearest its own. A slot is free if no Armageddon will land that close and fewer
+// than KILJAEDEN_MAX_BOTS_PER_RANGED_SLOT bots use it. Tie-breaks are in shouldTakeCandidate.
 void EnsureKiljaedenRangedArmageddonAssignments(Player* bot)
 {
+    struct KiljaedenRangedBotAssignment
+    {
+        ObjectGuid guid;
+        uint8 slotIndex = 0;
+    };
+
     struct CandidateSlotScore
     {
         uint8 slotIndex = 0;
-        bool sameRow = false;
-        float angleDistance = 0.0f;
+        float moveDistance = 0.0f;
         uint8 occupancy = 0;
         float armageddonDistance = 0.0f;
     };
@@ -348,52 +592,45 @@ void EnsureKiljaedenRangedArmageddonAssignments(Player* bot)
     uint32 const instanceId = bot->GetInstanceId();
     PruneExpiredKiljaedenArmageddons(instanceId);
 
-    auto const armageddonItr = kiljaedenEncounterStates.find(instanceId);
-    if (armageddonItr == kiljaedenEncounterStates.end() ||
-        armageddonItr->second.armageddons.empty())
-    {
-        kiljaedenEncounterStates[instanceId].rangedArmageddonAssignments.clear();
+    KiljaedenEncounterState* state = FindKiljaedenState(instanceId);
+    if (!state)
         return;
-    }
 
+    // With no Armageddons up, bots go back to their own slots.
     Group* group = bot->GetGroup();
-    if (!group)
+    if (state->armageddons.empty() || !group)
     {
-        kiljaedenEncounterStates[instanceId].rangedArmageddonAssignments.clear();
+        state->rangedArmageddonAssignments.clear();
         return;
     }
 
-    auto const canonicalItr = kiljaedenEncounterStates.find(instanceId);
-    if (canonicalItr == kiljaedenEncounterStates.end())
+    if (!ShouldRebuildKiljaedenAssignments(
+            state->rangedArmageddonRebuildMs, ARMAGEDDON_ASSIGNMENT_REBUILD_INTERVAL_MS))
     {
-        kiljaedenEncounterStates[instanceId].rangedArmageddonAssignments.clear();
         return;
     }
 
-    auto const& armageddons = armageddonItr->second.armageddons;
-    auto const& canonicalAssignments = canonicalItr->second.rangedAssignments;
+    auto const& armageddons = state->armageddons;
+    auto const& assignments = state->rangedAssignments;
 
-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
     std::vector<KiljaedenRangedBotAssignment> rangedBots;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || member->GetMapId() != SWP_MAP_ID || !PlayerbotAI::IsRanged(member) ||
-            !GET_PLAYERBOT_AI(member))
+        if (!member || !bot->IsInMap(member) || !GET_PLAYERBOT_AI(member) ||
+            !PlayerbotAI::IsRanged(member))
         {
             continue;
         }
 
-        auto const assignmentItr = canonicalAssignments.find(member->GetGUID());
-        if (assignmentItr == canonicalAssignments.end() ||
-            assignmentItr->second >= KILJAEDEN_TOTAL_RANGED_SLOT_COUNT)
-        {
+        auto const assignmentItr = assignments.find(member->GetGUID());
+        if (assignmentItr == assignments.end())
             continue;
-        }
 
         rangedBots.push_back({ member->GetGUID(), assignmentItr->second });
     }
 
+    // Displaced bots choose in this order, so a lower slot gets the first pick.
     std::sort(rangedBots.begin(), rangedBots.end(),
         [](KiljaedenRangedBotAssignment const& left, KiljaedenRangedBotAssignment const& right)
         {
@@ -404,40 +641,27 @@ void EnsureKiljaedenRangedArmageddonAssignments(Player* bot)
         });
 
     std::array<bool, KILJAEDEN_TOTAL_RANGED_SLOT_COUNT> safeSlots = {};
-    std::array<float, KILJAEDEN_TOTAL_RANGED_SLOT_COUNT> slotAngles = {};
     std::array<float, KILJAEDEN_TOTAL_RANGED_SLOT_COUNT> nearestArmageddonDistances = {};
 
     for (uint8 slotIndex = 0; slotIndex < KILJAEDEN_TOTAL_RANGED_SLOT_COUNT; ++slotIndex)
     {
-        Position slotPosition;
-        if (!TryGetKiljaedenRangedSlotPosition(slotIndex, slotPosition))
-            continue;
-
-        safeSlots[slotIndex] = IsRangedSlotSafeFromArmageddons(slotPosition, armageddons);
-        slotAngles[slotIndex] = GetRangedSlotAngle(slotIndex);
+        Position const& slotPosition = KILJAEDEN_RANGED_POSITIONS[slotIndex];
+        safeSlots[slotIndex] = IsOutsideArmageddons(slotPosition, armageddons);
         nearestArmageddonDistances[slotIndex] =
             GetNearestArmageddonDistance(slotPosition, armageddons);
     }
 
     std::array<uint8, KILJAEDEN_TOTAL_RANGED_SLOT_COUNT> plannedOccupancy = {};
-    auto& tempAssignments = kiljaedenEncounterStates[instanceId].rangedArmageddonAssignments;
-    tempAssignments.clear();
+    auto& armageddonAssignments = state->rangedArmageddonAssignments;
+    armageddonAssignments.clear();
 
     auto const getCandidateScore =
         [&](KiljaedenRangedBotAssignment const& rangedBot, uint8 candidateSlotIndex)
     {
         CandidateSlotScore score;
         score.slotIndex = candidateSlotIndex;
-        score.sameRow =
-            (candidateSlotIndex < KILJAEDEN_INNER_RANGED_SLOT_COUNT) ==
-            (rangedBot.slotIndex < KILJAEDEN_INNER_RANGED_SLOT_COUNT);
-
-        float angleDistance = Position::NormalizeOrientation(
-            slotAngles[candidateSlotIndex] - slotAngles[rangedBot.slotIndex]);
-        if (angleDistance > static_cast<float>(M_PI))
-            angleDistance -= 2.0f * static_cast<float>(M_PI);
-
-        score.angleDistance = std::fabs(angleDistance);
+        score.moveDistance = KILJAEDEN_RANGED_POSITIONS[rangedBot.slotIndex].GetExactDist2d(
+            KILJAEDEN_RANGED_POSITIONS[candidateSlotIndex]);
         score.occupancy = plannedOccupancy[candidateSlotIndex];
         score.armageddonDistance = nearestArmageddonDistances[candidateSlotIndex];
         return score;
@@ -449,11 +673,8 @@ void EnsureKiljaedenRangedArmageddonAssignments(Player* bot)
         if (!bestFound)
             return true;
 
-        if (candidate.sameRow != best.sameRow)
-            return candidate.sameRow;
-
-        if (candidate.angleDistance != best.angleDistance)
-            return candidate.angleDistance < best.angleDistance;
+        if (candidate.moveDistance != best.moveDistance)
+            return candidate.moveDistance < best.moveDistance;
 
         if (candidate.occupancy != best.occupancy)
             return candidate.occupancy < best.occupancy;
@@ -473,23 +694,27 @@ void EnsureKiljaedenRangedArmageddonAssignments(Player* bot)
             continue;
         }
 
-        tempAssignments[rangedBot.guid] = rangedBot.slotIndex;
+        armageddonAssignments[rangedBot.guid] = rangedBot.slotIndex;
         ++plannedOccupancy[rangedBot.slotIndex];
     }
 
     for (KiljaedenRangedBotAssignment const& rangedBot : displacedBots)
     {
         bool bestFound = false;
+        // With no free slot, the bot keeps its own.
         CandidateSlotScore bestCandidate;
         bestCandidate.slotIndex = rangedBot.slotIndex;
 
         for (uint8 candidateSlotIndex = 0;
              candidateSlotIndex < KILJAEDEN_TOTAL_RANGED_SLOT_COUNT; ++candidateSlotIndex)
         {
-            if (!safeSlots[candidateSlotIndex] || plannedOccupancy[candidateSlotIndex] >= 2)
+            if (!safeSlots[candidateSlotIndex] ||
+                plannedOccupancy[candidateSlotIndex] >= KILJAEDEN_MAX_BOTS_PER_RANGED_SLOT)
+            {
                 continue;
+            }
 
-            const CandidateSlotScore candidate = getCandidateScore(rangedBot, candidateSlotIndex);
+            CandidateSlotScore const candidate = getCandidateScore(rangedBot, candidateSlotIndex);
             if (!shouldTakeCandidate(candidate, bestCandidate, bestFound))
                 continue;
 
@@ -497,80 +722,279 @@ void EnsureKiljaedenRangedArmageddonAssignments(Player* bot)
             bestCandidate = candidate;
         }
 
-        tempAssignments[rangedBot.guid] = bestCandidate.slotIndex;
+        armageddonAssignments[rangedBot.guid] = bestCandidate.slotIndex;
         if (bestFound)
             ++plannedOccupancy[bestCandidate.slotIndex];
     }
-
-    if (tempAssignments.empty())
-        kiljaedenEncounterStates[instanceId].rangedArmageddonAssignments.clear();
 }
 
+// True for the whole of Darkness of a Thousand Souls: its 0.75s cast and its 8s channel.
 bool IsKiljaedenCastingDarknessOfAThousandSouls(Unit* kiljaeden)
 {
-    return kiljaeden && kiljaeden->HasUnitState(UNIT_STATE_CASTING) &&
-        kiljaeden->FindCurrentSpellBySpellId(
-            static_cast<uint32>(SwpSpells::SPELL_DARKNESS_OF_A_THOUSAND_SOULS));
+    return kiljaeden &&
+        kiljaeden->FindCurrentSpellBySpellId(Id(SwpSpells::SPELL_DARKNESS_OF_A_THOUSAND_SOULS));
 }
 
-Player* GetKiljaedenDragonOrbUser(Player* bot)
+// Milliseconds until Darkness of a Thousand Souls lands. The spell is a 0.75s cast, followed by an
+// 8s channel, with damage coming only at the end of the channel. The spell's timer counts down
+// only the part in progress, so during the cast, the channel's duration is added.
+int32 GetKiljaedenDarknessTimeLeftMs(Unit* kiljaeden)
 {
+    if (!kiljaeden)
+        return -1;
+
+    Spell* darkness =
+        kiljaeden->FindCurrentSpellBySpellId(Id(SwpSpells::SPELL_DARKNESS_OF_A_THOUSAND_SOULS));
+    if (!darkness)
+        return -1;
+
+    int32 timeLeftMs = darkness->GetCastTimeRemaining();
+    if (darkness->getState() == SPELL_STATE_PREPARING)
+        timeLeftMs += darkness->GetSpellInfo()->GetDuration();
+
+    return timeLeftMs;
+}
+
+// As is standard, the hold is active until its clock is started by the mechanic tracker.
+// Kil'jaeden is found once he engages the raid, which is when he becomes attackable.
+bool IsKiljaedenStartDpsHoldActive(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    KiljaedenEncounterState const* state = FindKiljaedenState(bot->GetInstanceId());
+    bool const isHoldActive = state && state->dpsHoldStartMs ?
+        getMSTimeDiff(*state->dpsHoldStartMs, getMSTime()) < KILJAEDEN_DPS_HOLD_MS :
+        GetSwpBoss(bot, SwpBosses::DATA_KILJAEDEN) != nullptr;
+
+    return isHoldActive && (!PlayerbotAI::IsTank(bot) || !PlayerbotAI::IsMainTank(bot));
+}
+
+// From the last Hand's death, except while the bot controls a dragon or Kil'jaeden casts Darkness.
+bool AreKiljaedenPositionsActive(Player* bot)
+{
+    Unit* kiljaeden = GetSwpBoss(bot, SwpBosses::DATA_KILJAEDEN);
+    if (!kiljaeden && !AreKiljaedenHandsDefeated(bot))
+        return false;
+
+    return !HasKiljaedenDragonAura(bot) &&
+        !(kiljaeden && IsKiljaedenCastingDarknessOfAThousandSouls(kiljaeden));
+}
+
+// Whether a straight line from one point to another passes too close to Kil'jaeden's center. A line
+// whose nearest point to him is either end doesn't, so a bot moving away from him, or onto a
+// position on the ring, goes straight.
+bool IsLineThroughKiljaedenKnockback(Position const& from, Position const& to)
+{
+    Position const& center = SUNWELL_CENTER_POSITION;
+    float const fromX = from.GetPositionX();
+    float const fromY = from.GetPositionY();
+    float const deltaX = to.GetPositionX() - fromX;
+    float const deltaY = to.GetPositionY() - fromY;
+    float const lengthSquared = deltaX * deltaX + deltaY * deltaY;
+    if (lengthSquared <= 0.0f)
+        return false;
+
+    float const ratio = ((center.GetPositionX() - fromX) * deltaX +
+        (center.GetPositionY() - fromY) * deltaY) / lengthSquared;
+    if (ratio <= 0.0f || ratio >= 1.0f)
+        return false;
+
+    return center.GetExactDist2d(fromX + deltaX * ratio, fromY + deltaY * ratio) <
+        KILJAEDEN_ROUTE_LINE_CLEARANCE;
+}
+
+// Whether meleeing a unit means entering Kil'jaeden's Knockback: the unit stands within
+// KILJAEDEN_ROUTE_LINE_CLEARANCE of his center, or the straight line to it crosses the Knockback.
+bool IsMeleeBlockedByKiljaedenKnockback(Position const& from, Position const& target)
+{
+    return SUNWELL_CENTER_POSITION.GetExactDist2d(target) < KILJAEDEN_ROUTE_LINE_CLEARANCE ||
+        IsLineThroughKiljaedenKnockback(from, target);
+}
+
+// One step toward the destination. Every bot position move once the Hands are down comes through
+// here, so it goes around Kil'jaeden's Knockback on the ring when the straight line would cross it.
+// Moves from the standard strategies, such as reaching a target or a charge, go straight;
+// KiljaedenControlMovementMultiplier handles them. Returns false once the bot is within
+// arrivalDist (2D) of the destination.
+bool GetKiljaedenStepToPosition(
+    Player* bot, Position const& destination, float arrivalDist, float& stepX, float& stepY)
+{
+    if (bot->GetExactDist2d(destination) <= arrivalDist)
+        return false;
+
+    Position detourPoint;
+    bool const isDetour = TryGetKiljaedenDetourPoint(bot, destination, detourPoint);
+    bool backwards;
+    return GetStepToPosition(
+        bot, isDetour ? detourPoint : destination, isDetour ? 0.0f : arrivalDist, nullptr, stepX,
+        stepY, backwards);
+}
+
+// Where a bot with Fire Bloom waits during the first part of Darkness: FIRE_BLOOM_STANDOFF from the
+// stack toward the bot, rotated around the stack to just outside the Knockback ring when the
+// position would otherwise fall inside it.
+Position GetKiljaedenFireBloomWaitPosition(Player* bot)
+{
+    Position const& stack = KILJAEDEN_TANK_POSITION;
+    Position const& center = SUNWELL_CENTER_POSITION;
+    float const stackDistance = stack.GetExactDist2d(center);
+    float const towardCenter = stack.GetAngle(&center);
+
+    // The angle from the stack-to-center line at which the wait circle meets the ring.
+    float const ringAngleCosine = (FIRE_BLOOM_STANDOFF * FIRE_BLOOM_STANDOFF +
+        stackDistance * stackDistance -
+        KILJAEDEN_KNOCKBACK_CLEARANCE * KILJAEDEN_KNOCKBACK_CLEARANCE) /
+        (2.0f * FIRE_BLOOM_STANDOFF * stackDistance);
+    float const ringAngle = std::acos(std::clamp(ringAngleCosine, -1.0f, 1.0f));
+
+    float angle = stack.GetAngle(bot);
+    float const offset = Position::NormalizeOrientation(angle - towardCenter);
+    if (offset < ringAngle)
+        angle = towardCenter + ringAngle;
+    else if (offset > 2.0f * static_cast<float>(M_PI) - ringAngle)
+        angle = towardCenter - ringAngle;
+
+    return Position(
+        stack.GetPositionX() + std::cos(angle) * FIRE_BLOOM_STANDOFF,
+        stack.GetPositionY() + std::sin(angle) * FIRE_BLOOM_STANDOFF, bot->GetPositionZ());
+}
+
+// The global cooldown is left out on purpose. All three immunity spells are on it, and a bot that
+// cannot use a spell solely because it is on the GCD should wait until it is off GCD instead of
+// starting a move to the Fire Bloom position.
+bool CanClearKiljaedenFireBloomWithImmunity(Player* bot, Unit* kiljaeden)
+{
+    if (PlayerbotAI::IsTank(bot))
+        return false;
+
+    uint32 const spellId = GetSelfImmunitySpell(bot);
+    if (!spellId || !bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId))
+        return false;
+
+    if (bot->getClass() != CLASS_ROGUE &&
+        (!kiljaeden || kiljaeden->GetHealthPct() >= KILJAEDEN_PHASE4_HEALTH_PCT))
+    {
+        return false;
+    }
+
+    // Forbearance blocks Divine Shield, and Hypothermia Ice Block.
+    SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
+    return spellInfo &&
+        !(spellInfo->ExcludeCasterAuraSpell && bot->HasAura(spellInfo->ExcludeCasterAuraSpell));
+}
+
+bool HasKiljaedenFireBloomNearSunwell(Player* bot)
+{
+    return bot->GetExactDist2d(SUNWELL_CENTER_POSITION) <= KILJAEDEN_ORB_USER_ANNOUNCE_DISTANCE &&
+        bot->HasAura(Id(SwpSpells::SPELL_FIRE_BLOOM));
+}
+
+// The orbs never despawn, so the instance script's records stay valid for the instance.
+std::vector<GameObject*> GetKiljaedenDragonOrbs(Player* bot)
+{
+    std::vector<GameObject*> orbs;
+    InstanceScript* instance = bot->GetInstanceScript();
+    if (!instance)
+        return orbs;
+
+    for (uint32 const data : KILJAEDEN_DRAGON_ORB_DATA)
+    {
+        if (GameObject* orb = instance->GetGameObject(data))
+            orbs.push_back(orb);
+    }
+
+    return orbs;
+}
+
+// The orb user is the first living assistant bot in group order. If there is none, a player must
+// control the dragons. Like class roles, the orb user is picked again out of encounters and, during
+// one, replaced only if it dies or leaves, with the handover announced.
+bool UpdateKiljaedenDragonOrbUser(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
     Group* group = bot->GetGroup();
     if (!group)
-        return nullptr;
+        return false;
 
+    ClassRoleAssignment& assignment = SwpState(bot->GetInstanceId()).kiljaedenDragonOrbUser;
+    bool const isInEncounter = IsEncounterInProgress(bot, MAP_THE_SUNWELL);
+    if (isInEncounter && GetClassRolePlayer(bot, assignment))
+        return false;
+
+    ClassRoleChoice next;
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || !member->IsAlive() || member->GetMapId() != SWP_MAP_ID ||
-            !GET_PLAYERBOT_AI(member))
+        if (!member || !member->IsAlive() || !bot->IsInMap(member) ||
+            !GET_PLAYERBOT_AI(member) || !group->IsAssistant(member->GetGUID()))
         {
             continue;
         }
 
-        if (group->IsAssistant(member->GetGUID()))
-            return member;
+        next = { member->GetGUID(), ClassRoleChoiceReason::Assistant };
+        break;
     }
 
-    return nullptr;
-}
-
-bool ResetKiljaedenDragonOrbUserAnnouncement(uint32 instanceId)
-{
-    auto const stateItr = kiljaedenEncounterStates.find(instanceId);
-    if (stateItr == kiljaedenEncounterStates.end() || !stateItr->second.dragonOrbAnnouncementMs)
+    if (assignment.choice == next)
         return false;
 
-    constexpr uint32 announcementResetDelayMs = 10000;
-    if (getMSTimeDiff(stateItr->second.dragonOrbAnnouncementMs, getMSTime()) <
-        announcementResetDelayMs)
+    bool const isHandover = isInEncounter && assignment.choice && !next.guid.IsEmpty();
+    assignment.choice = next;
+
+    if (isHandover && SayKiljaedenDragonOrbUser(botAI, next, true))
+        assignment.announcedChoice = next;
+
+    return true;
+}
+
+// The controller NPC dies with Kil'jaeden, so nothing is announced after the kill.
+bool UpdateKiljaedenDragonOrbUserAnnouncement(PlayerbotAI* botAI)
+{
+    Player* bot = botAI->GetBot();
+    ClassRoleAssignment& assignment = SwpState(bot->GetInstanceId()).kiljaedenDragonOrbUser;
+    float const distance = bot->GetExactDist2d(SUNWELL_CENTER_POSITION);
+    if (distance > KILJAEDEN_ORB_USER_REARM_DISTANCE)
+        return ResetIfSet(assignment.announcedChoice);
+
+    if (distance > KILJAEDEN_ORB_USER_ANNOUNCE_DISTANCE ||
+        bot->GetPositionZ() > KILJAEDEN_ORB_USER_ANNOUNCE_Z ||
+        !assignment.choice || assignment.choice == assignment.announcedChoice)
     {
         return false;
     }
 
-    stateItr->second.dragonOrbAnnouncementMs = 0;
+    if (!bot->FindNearestCreature(
+            Id(SwpNpcs::NPC_KILJAEDEN_CONTROLLER), KILJAEDEN_ORB_USER_REARM_DISTANCE))
+    {
+        return false;
+    }
+
+    assignment.announcedChoice = assignment.choice;
+    SayKiljaedenDragonOrbUser(botAI, *assignment.choice, false);
     return true;
 }
 
-bool HasRecentKiljaedenDragonOrbUse(Player* bot, uint32 recentMs)
+Player* GetKiljaedenDragonOrbUser(Player* bot)
 {
-    auto const orbUseTime = kiljaedenDragonOrbUseTimes.find(bot->GetGUID().GetCounter());
-    if (orbUseTime == kiljaedenDragonOrbUseTimes.end())
-        return false;
+    SwpInstanceState const* state = FindSwpState(bot->GetInstanceId());
+    return state ? GetClassRolePlayer(bot, state->kiljaedenDragonOrbUser) : nullptr;
+}
 
-    return getMSTimeDiff(orbUseTime->second, getMSTime()) < recentMs;
+bool HasUsedKiljaedenDragonOrb(Player* bot)
+{
+    KiljaedenEncounterState const* state = FindKiljaedenState(bot->GetInstanceId());
+    return state && state->dragonOrbUsers.contains(bot->GetGUID());
 }
 
 bool HasKiljaedenDragonAura(Player* bot)
 {
-    return bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_VENGEANCE_OF_THE_BLUE_FLIGHT));
+    return bot->HasAura(Id(SwpSpells::SPELL_VENGEANCE_OF_THE_BLUE_FLIGHT));
 }
 
 Unit* GetKiljaedenControlledDragon(Player* bot)
 {
     Unit* dragon = bot->GetCharm();
     if (!dragon || !dragon->IsAlive() ||
-        dragon->GetEntry() != static_cast<uint32>(SwpNpcs::NPC_POWER_OF_THE_BLUE_FLIGHT))
+        dragon->GetEntry() != Id(SwpNpcs::NPC_POWER_OF_THE_BLUE_FLIGHT))
     {
         return nullptr;
     }
@@ -584,7 +1008,23 @@ bool CastKiljaedenDragonSpell(Unit* dragon, uint32 spellId)
         return false;
 
     dragon->CastSpell(dragon, spellId, true);
-    dragon->GetSpellHistory()->AddCooldown(spellId, 0, Milliseconds(GetDragonManualCooldown(spellId)));
+    dragon->GetSpellHistory()->AddCooldown(
+        spellId, 0, Milliseconds(GetManualCastCooldown(spellId)));
+
+    // The core does not record a global cooldown for a triggered cast, so hold the dragon's other
+    // abilities here. Without it, Haste and Revitalize can cast on consecutive ticks.
+    if (uint32 const globalCooldownMs = GetManualCastGlobalCooldown(spellId))
+    {
+        for (uint32 otherSpellId : KILJAEDEN_DRAGON_SPELLS)
+        {
+            if (otherSpellId != spellId && !dragon->GetSpellHistory()->HasCooldown(otherSpellId))
+            {
+                dragon->GetSpellHistory()->AddCooldown(
+                    otherSpellId, 0, Milliseconds(globalCooldownMs));
+            }
+        }
+    }
+
     return true;
 }
 
@@ -597,9 +1037,6 @@ Player* FindBestKiljaedenDragonClusterTarget(Player* bot, Unit* dragon, uint32 s
     if (!group)
         return nullptr;
 
-    constexpr uint8 minClusterSize = 3;
-    constexpr float clusterRadius = 6.0f;
-
     Player* bestTarget = nullptr;
     uint32 bestClusterSize = 0;
     uint32 bestTotalClusterSize = 0;
@@ -608,11 +1045,8 @@ Player* FindBestKiljaedenDragonClusterTarget(Player* bot, Unit* dragon, uint32 s
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* candidate = ref->GetSource();
-        if (!IsDragonGroupTarget(bot, candidate) ||
-            HasAuraFromDragon(candidate, spellId))
-        {
+        if (!IsDragonGroupTarget(bot, candidate) || HasAuraFromDragon(candidate, spellId))
             continue;
-        }
 
         uint32 clusterSize = 0;
         uint32 totalClusterSize = 0;
@@ -621,7 +1055,7 @@ Player* FindBestKiljaedenDragonClusterTarget(Player* bot, Unit* dragon, uint32 s
         {
             Player* other = otherRef->GetSource();
             if (!IsDragonGroupTarget(bot, other) ||
-                candidate->GetExactDist2d(other) > clusterRadius)
+                candidate->GetExactDist2d(other) > KILJAEDEN_DRAGON_CLUSTER_RADIUS)
             {
                 continue;
             }
@@ -631,7 +1065,7 @@ Player* FindBestKiljaedenDragonClusterTarget(Player* bot, Unit* dragon, uint32 s
                 ++clusterSize;
         }
 
-        if (clusterSize < minClusterSize)
+        if (clusterSize < KILJAEDEN_DRAGON_MIN_CLUSTER_SIZE)
             continue;
 
         float const distanceToDragon = dragon->GetExactDist2d(candidate);
@@ -640,12 +1074,16 @@ Player* FindBestKiljaedenDragonClusterTarget(Player* bot, Unit* dragon, uint32 s
         {
             if (!bestTarget)
                 return true;
+
             if (clusterSize != bestClusterSize)
                 return clusterSize > bestClusterSize;
+
             if (totalClusterSize != bestTotalClusterSize)
                 return totalClusterSize > bestTotalClusterSize;
+
             if (distanceToDragon != bestDistanceToDragon)
                 return distanceToDragon < bestDistanceToDragon;
+
             return candidate->GetGUID() < bestTarget->GetGUID();
         };
 
@@ -671,19 +1109,16 @@ Player* FindClosestKiljaedenDragonTarget(Player* bot, Unit* dragon, uint32 spell
         return nullptr;
 
     Player* closestTarget = nullptr;
-    float closestDistance = 0.0f;
+    float closestDistance = std::numeric_limits<float>::max();
 
     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
     {
         Player* member = ref->GetSource();
-        if (!member || !member->IsAlive() || member == bot || member->GetMapId() != SWP_MAP_ID ||
-            HasAuraFromDragon(member, spellId))
-        {
+        if (!IsDragonGroupTarget(bot, member) || HasAuraFromDragon(member, spellId))
             continue;
-        }
 
         float const distance = dragon->GetExactDist2d(member);
-        if (!closestTarget || distance < closestDistance)
+        if (distance < closestDistance)
         {
             closestTarget = member;
             closestDistance = distance;
@@ -691,6 +1126,41 @@ Player* FindClosestKiljaedenDragonTarget(Player* bot, Unit* dragon, uint32 spell
     }
 
     return closestTarget;
+}
+
+// A genuine root (Unit::SetRooted) always comes with one of these unit states, so a root flag
+// without them is stale and needs manual clearing.
+bool HasStaleRootFlag(Player* bot)
+{
+    return bot->IsRooted() &&
+        !bot->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED | UNIT_STATE_LOGOUT_TIMER);
+}
+
+bool ReleaseStaleRootFlag(Player* bot)
+{
+    if (!HasStaleRootFlag(bot))
+        return false;
+
+    bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_ROOT);
+    bot->SendMovementFlagUpdate();
+    return true;
+}
+
+// Shared encounter state
+
+KiljaedenEncounterState& KiljaedenState(uint32 instanceId)
+{
+    std::optional<KiljaedenEncounterState>& state = SwpState(instanceId).kiljaeden;
+    if (!state)
+        state.emplace();
+
+    return *state;
+}
+
+KiljaedenEncounterState* FindKiljaedenState(uint32 instanceId)
+{
+    SwpInstanceState* state = FindSwpState(instanceId);
+    return state && state->kiljaeden ? &*state->kiljaeden : nullptr;
 }
 
 }

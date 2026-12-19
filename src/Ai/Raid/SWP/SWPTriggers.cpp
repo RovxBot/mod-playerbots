@@ -5,770 +5,820 @@
  */
 
 #include "SWPTriggers.h"
-#include "Playerbots.h"
 #include "EncounterHelpers.h"
+#include "Pet.h"
+#include "Playerbots.h"
 #include "SWPEncounter_Brut.h"
 #include "SWPEncounter_Felmyst.h"
 #include "SWPEncounter_Kalec.h"
 #include "SWPEncounter_KJ.h"
 #include "SWPEncounter_Muru.h"
 #include "SWPEncounter_Twins.h"
+#include "SWPShared.h"
+#include "ThreatHelpers.h"
 
 using namespace SwpHelpers;
+using namespace EncounterHelpers;
 
-// General
+// Shared
 
-bool SunwellPlateauBotIsNotInCombatTrigger::IsActive()
+bool SunwellNoEncounterInProgressTrigger::IsActive()
 {
-    return bot->GetMapId() == SWP_MAP_ID && !AI_VALUE2(bool, "combat", "self target");
+    return !IsEncounterInProgress(bot, MAP_THE_SUNWELL);
 }
 
-bool SunwellPlateauBotHasProtectiveAuraTrigger::IsActive()
+bool SunwellClassRolesShouldBeAssignedTrigger::IsActive()
 {
-    if (bot->getClass() == CLASS_MAGE)
-    {
-        if (bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_ICE_BLOCK)))
-            return true;
-    }
-    else if (bot->getClass() == CLASS_PALADIN && !PlayerbotAI::IsHeal(bot))
-    {
-        if (bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_DIVINE_SHIELD)))
-            return true;
-    }
+    return IsMechanicTrackerBot(bot, MAP_THE_SUNWELL);
+}
 
-    return false;
+bool SunwellAuraToRemoveTrigger::IsActive()
+{
+    if (IsEncounterInProgress(bot, MAP_THE_SUNWELL))
+        return GetCancelableSelfImmunity(bot) != 0;
+
+    return HasBrutallusBurnInDeadScar(bot) || HasKiljaedenFireBloomNearSunwell(bot);
+}
+
+bool SunwellHunterShouldMisdirectTrigger::IsActiveInEncounter()
+{
+    if (bot->getClass() != CLASS_HUNTER || !CanUseMisdirection(bot))
+        return false;
+
+    Unit* boss = GetEncounterBoss();
+    return boss && boss->GetHealthPct() > BOSS_ENGAGED_HEALTH_PCT;
 }
 
 // Trash
 
 bool VolatileFiendSelfDestructsWhenNearTrigger::IsActive()
 {
-    constexpr float searchRadius = 25.0f;
-    Unit* volatileFiend = bot->FindNearestCreature(
-        static_cast<uint32>(SwpNpcs::NPC_VOLATILE_FIEND), searchRadius, true);
-
-    if (!volatileFiend)
+    if (IsEncounterInProgress(bot, MAP_THE_SUNWELL))
         return false;
 
-    // Z-position check is so bots will go up the ramp to M'uru without clearing
-    // the volatile fiends below
-    return std::abs(bot->GetPositionZ() - volatileFiend->GetPositionZ()) < 10.0f;
+    return GetNearestVolatileFiend(botAI);
 }
 
 bool ApocalypseGuardProtectedByInfernalDefenseTrigger::IsActive()
 {
-    return bot->getClass() == CLASS_PRIEST && AI_VALUE2(Unit*, "find target", "apocalypse guard");
+    uint8 const botClass = bot->getClass();
+    if (botClass != CLASS_PALADIN && botClass != CLASS_PRIEST)
+        return false;
+
+    return !IsEncounterInProgress(bot, MAP_THE_SUNWELL) && GetInfernalDefenseGuard(botAI);
 }
 
 // Kalecgos
 
-bool KalecgosShouldCommunicateBossHealthTrigger::IsActive()
+bool KalecgosShouldCommunicateBossHealthTrigger::IsActiveInEncounter()
 {
-    Unit* kalecgos = AI_VALUE2(Unit*, "find target", "kalecgos");
-    if (!kalecgos || kalecgos->GetHealthPct() >= 20.0f)
-        return false;
-
-    Group* group = bot->GetGroup();
-    if (!group)
-        return false;
-
-    Player* spectralBot = nullptr;
-    Player* surfaceBot = nullptr;
-
-    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-    {
-        Player* member = ref->GetSource();
-        if (!member || !member->IsAlive() || member->GetMapId() != SWP_MAP_ID ||
-            !GET_PLAYERBOT_AI(member))
-        {
-            continue;
-        }
-
-        if (!spectralBot && IsInSpectralRealm(member))
-            spectralBot = member;
-
-        if (!surfaceBot && !IsInSpectralRealm(member))
-            surfaceBot = member;
-
-        if (spectralBot && surfaceBot)
-            break;
-    }
-
-    return bot == spectralBot || bot == surfaceBot;
+    return GetDueKalecgosCall(bot) != KalecgosCall::None;
 }
 
-bool KalecgosBossEngagedByTankTrigger::IsActive()
+bool KalecgosRequiresTankRotationTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsTank(bot))
+    if (!PlayerbotAI::IsTank(bot) || IsInSpectralRealm(bot))
         return false;
 
-    Unit* kalecgos = AI_VALUE2(Unit*, "find target", "kalecgos");
+    Unit* kalecgos = GetEncounterBoss();
+    return kalecgos && !kalecgos->IsFriendlyTo(bot);
+}
+
+bool KalecgosSpectralRiftIsOpenTrigger::IsActiveInEncounter()
+{
+    if (!ShouldEnterKalecgosRift(bot))
+        return false;
+
+    Unit* kalecgos = GetEncounterBoss();
     if (!kalecgos || kalecgos->IsFriendlyTo(bot))
         return false;
 
-    return !IsInSpectralRealm(bot);
+    return botAI->GetGameObject(AI_VALUE(ObjectGuid, "kalecgos spectral rift"));
 }
 
-bool KalecgosSpectralRiftIsOpenTrigger::IsActive()
+bool KalecgosRangedShouldSpreadOnSurfaceTrigger::IsActiveInEncounter()
 {
-    Unit* kalecgos = AI_VALUE2(Unit*, "find target", "kalecgos");
-    if (!kalecgos || kalecgos->IsFriendlyTo(bot))
+    if (!PlayerbotAI::IsRanged(bot) || IsInSpectralRealm(bot))
         return false;
 
-    if (!ShouldEnterKalecgosPortal(bot))
-        return false;
-
-    constexpr float searchRadius = 75.0f;
-    return bot->FindNearestGameObject(
-        static_cast<uint32>(SwpObjects::GO_SPECTRAL_RIFT), searchRadius, true);
-}
-
-bool KalecgosBotsTakeSplashDamageTrigger::IsActive()
-{
-    if (!PlayerbotAI::IsRanged(bot))
-        return false;
-
-    Unit* kalecgos = AI_VALUE2(Unit*, "find target", "kalecgos");
+    Unit* kalecgos = GetEncounterBoss();
     if (!kalecgos || kalecgos->IsFriendlyTo(bot) || kalecgos->GetVictim() == bot)
         return false;
 
-    return !ShouldEnterKalecgosPortal(bot);
+    return !ShouldEnterKalecgosRift(bot);
 }
 
-bool KalecgosBotHasTooManyArcaneBuffetStacksTrigger::IsActive()
+bool KalecgosTooManyArcaneBuffetStacksTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_ROGUE && bot->getClass() != CLASS_MAGE &&
-        bot->getClass() != CLASS_PALADIN)
-    {
-        return false;
-    }
-
-    if (PlayerbotAI::IsTank(bot))
+    uint8 const botClass = bot->getClass();
+    if (botClass != CLASS_ROGUE && botClass != CLASS_MAGE && botClass != CLASS_PALADIN)
         return false;
 
-    Unit* kalecgos = AI_VALUE2(Unit*, "find target", "kalecgos");
-    if (!kalecgos || kalecgos->IsFriendlyTo(bot) || IsInSpectralRealm(bot))
+    if (PlayerbotAI::IsTank(bot) || IsInSpectralRealm(bot))
         return false;
 
-    Aura* arcaneBuffet = bot->GetAura(
-        static_cast<uint32>(SwpSpells::SPELL_ARCANE_BUFFET));
-    return arcaneBuffet && arcaneBuffet->GetStackAmount() >= 10;
+    Aura const* arcaneBuffet = bot->GetAura(Id(SwpSpells::SPELL_ARCANE_BUFFET));
+    if (!arcaneBuffet || arcaneBuffet->GetStackAmount() < KALECGOS_ARCANE_BUFFET_CLEAR_STACKS)
+        return false;
+
+    Unit* kalecgos = GetEncounterBoss();
+    return kalecgos && !kalecgos->IsFriendlyTo(bot);
 }
 
-bool KalecgosHumanoidKalecTanksSathrovarrTrigger::IsActive()
+bool KalecgosTankInSpectralRealmTrigger::IsActiveInEncounter()
 {
     return PlayerbotAI::IsTank(bot) && IsInSpectralRealm(bot);
 }
 
-bool KalecgosBotsDontObserveGravityTrigger::IsActive()
+bool KalecgosShouldManageRaidAssignmentsTrigger::IsActiveInEncounter()
 {
-    if (!IsInSpectralRealm(bot))
+    return IsMechanicTrackerBot(bot, MAP_THE_SUNWELL);
+}
+
+bool KalecgosDpsHoldIsActiveTrigger::IsActiveInEncounter()
+{
+    return GetKalecgosDpsHold(bot) != KalecgosDpsHold::None;
+}
+
+bool KalecgosShouldManagePetAggressionTrigger::IsActiveInEncounter()
+{
+    if (!HasControllableMinion(bot))
         return false;
 
-    constexpr float verticalOffset = 5.0f;
-    return bot->GetPositionZ() > KALECGOS_SPECTRAL_REALM_Z + verticalOffset ||
-        bot->GetPositionZ() < KALECGOS_SPECTRAL_REALM_Z - verticalOffset;
+    KalecgosEncounterState const* state = FindKalecgosState(bot->GetInstanceId());
+    if (!state || (state->healthCall == KalecgosHealthCall::None && !state->endHoldCalled))
+        return false;
+
+    return IsMinionStanceWrongForHold(bot, IsKalecgosPetHoldActive(bot));
 }
 
 // Brutallus
 
-bool BrutallusPullingBossTrigger::IsActive()
+bool BrutallusShouldBeTankedByTwoTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_HUNTER)
-        return false;
-
-    Unit* brutallus = AI_VALUE2(Unit*, "find target", "brutallus");
-    return brutallus && brutallus->GetHealthPct() > 95.0f;
+    return IsBrutallusTank(bot);
 }
 
-bool BrutallusBossEngagedByTanksTrigger::IsActive()
+bool BrutallusMeleeShouldStandInPlaceTrigger::IsActiveInEncounter()
 {
-    if (!AI_VALUE2(Unit*, "find target", "brutallus"))
+    if (!PlayerbotAI::IsMelee(bot) || IsBrutallusTank(bot))
         return false;
 
-    return PlayerbotAI::IsMainTank(bot) || PlayerbotAI::IsAssistTankOfIndex(bot, 0, true);
-}
-
-bool BrutallusBossEngagedByMeleeTrigger::IsActive()
-{
-    if (!PlayerbotAI::IsMelee(bot) || PlayerbotAI::IsMainTank(bot) ||
-        PlayerbotAI::IsAssistTankOfIndex(bot, 0, true))
-    {
-        return false;
-    }
-
-    Unit* brutallus = AI_VALUE2(Unit*, "find target", "brutallus");
+    Unit* brutallus = GetEncounterBoss();
     return brutallus && brutallus->GetVictim() != bot;
 }
 
-bool BrutallusBossEngagedByRangedTrigger::IsActive()
+bool BrutallusRangedShouldSoakMeteorSlashTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsRanged(bot))
+    if (!PlayerbotAI::IsRanged(bot) || HasBrutallusBurn(bot))
         return false;
 
-    if (bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_BURN)))
-        return false;
-
-    Unit* brutallus = AI_VALUE2(Unit*, "find target", "brutallus");
+    Unit* brutallus = GetEncounterBoss();
     return brutallus && brutallus->GetVictim() != bot;
 }
 
-bool BrutallusBotIsBurningTrigger::IsActive()
+bool BrutallusBurnOnNonTankTrigger::IsActiveInEncounter()
 {
-    if (!bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_BURN)))
+    return HasBrutallusBurn(bot) && !IsBrutallusTank(bot);
+}
+
+bool BrutallusIsEnragedTrigger::IsActiveInEncounter()
+{
+    if (bot->getClass() != CLASS_ROGUE)
         return false;
 
-    return !PlayerbotAI::IsMainTank(bot) && !PlayerbotAI::IsAssistTankOfIndex(bot, 0, true);
+    Unit* brutallus = GetEncounterBoss();
+    return brutallus && brutallus->HasAura(Id(SwpSpells::SPELL_BERSERK));
 }
 
 // Felmyst
 
-bool FelmystPullingBossTrigger::IsActive()
+bool FelmystHunterShouldMisdirectTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_HUNTER)
+    if (bot->getClass() != CLASS_HUNTER || !CanUseMisdirection(bot))
         return false;
 
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
+    Unit* felmyst = GetEncounterBoss();
     if (!felmyst)
         return false;
 
-    if (felmyst->GetHealthPct() > 90.0f)
+    if (felmyst->GetHealthPct() > BOSS_ENGAGED_HEALTH_PCT)
         return true;
 
     if (felmyst->IsFlying())
         return false;
 
-    Player* mainTank = EncounterHelpers::GetGroupMainTank(bot);
-    if (mainTank && felmyst->GetVictim() != mainTank)
-        return true;
-
-    return false;
+    Player* mainTank = GetGroupMainTank(bot);
+    return mainTank && felmyst->GetVictim() != mainTank;
 }
 
-bool FelmystBossEngagedByMainTankOnGroundTrigger::IsActive()
+bool FelmystGroundPhaseShouldBeTankedTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsMainTank(bot))
+    if (!PlayerbotAI::IsTank(bot))
         return false;
 
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
-    return felmyst && !felmyst->IsFlying();
-}
-
-bool FelmystBossEngagedByRangedOnGroundTrigger::IsActive()
-{
-    if (!PlayerbotAI::IsRanged(bot))
-        return false;
-
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
-    if (!felmyst)
-        return false;
-
-    if (felmyst->IsFlying())
-    {
-        auto const stateItr = felmystEncounterStates.find(bot->GetInstanceId());
-        if (stateItr != felmystEncounterStates.end())
-            stateItr->second.encapsulateOccurredThisGroundPhase = false;
-
-        return false;
-    }
-
-    if (felmyst->GetVictim() == bot)
-        return false;
-
-    // On initial landing, let MT get aggro before trying to line up
-    Player* mainTank = EncounterHelpers::GetGroupMainTank(bot);
-    if (mainTank && felmyst->GetVictim() != mainTank && felmyst->GetHealthPct() > 90.0f)
-        return false;
-
-    return !GetFelmystEncapsulateTarget(bot) && !DidEncapsulateOccurThisGroundPhase(bot);
-}
-
-bool FelmystBossEngagedByMeleeOnGroundTrigger::IsActive()
-{
-    if (!PlayerbotAI::IsMelee(bot))
-        return false;
-
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
-    if (!felmyst)
-        return false;
-
-    if (felmyst->IsFlying())
-    {
-        auto const stateItr = felmystEncounterStates.find(bot->GetInstanceId());
-        if (stateItr != felmystEncounterStates.end())
-            stateItr->second.encapsulateOccurredThisGroundPhase = false;
-
-        return false;
-    }
-
-    if (felmyst->GetVictim() == bot || PlayerbotAI::IsMainTank(bot))
-        return false;
-
-    return !GetFelmystEncapsulateTarget(bot) && !DidEncapsulateOccurThisGroundPhase(bot);
-}
-
-bool FelmystBotIsEncapsulatedTrigger::IsActive()
-{
-    if (bot->getClass() != CLASS_MAGE && bot->getClass() != CLASS_PALADIN)
-        return false;
-
-    if (!bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_ENCAPSULATE)))
-        return false;
-
-    return !PlayerbotAI::IsMainTank(bot);
-}
-
-bool FelmystBotNearEncapsulatedPlayerTrigger::IsActive()
-{
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
+    Unit* felmyst = GetEncounterBoss();
     if (!felmyst || felmyst->IsFlying())
         return false;
 
-    Player* encapsulateTarget = GetFelmystEncapsulateTarget(bot);
-    if (!encapsulateTarget || encapsulateTarget == bot)
+    // An assist tank that pulls aggro on Felmyst holds position until the main tank takes her back.
+    if (felmyst->GetVictim() != bot && !PlayerbotAI::IsMainTank(bot))
         return false;
 
-    if (PlayerbotAI::IsMainTank(bot))
-        return false;
-
-    FelmystGroundStack const botStack =
-        GetClosestFelmystGroundStack(bot, felmyst, bot);
-    FelmystGroundStack const targetStack =
-        GetClosestFelmystGroundStack(bot, felmyst, encapsulateTarget);
-
-    return botStack != FelmystGroundStack::None && botStack == targetStack;
+    return !HasFelmystEarlyMoveStarted(botAI);
 }
 
-bool FelmystPlayerHasGasNovaTrigger::IsActive()
+bool FelmystRangedShouldPositionToDispelAndFleeTrigger::IsActiveInEncounter()
+{
+    if (!PlayerbotAI::IsRanged(bot) || HasFelmystEarlyMoveStarted(botAI))
+        return false;
+
+    Unit* felmyst = GetEncounterBoss();
+    return felmyst && ShouldPositionInFelmystGroundStack(bot, felmyst);
+}
+
+bool FelmystMeleeShouldStayTogetherTrigger::IsActiveInEncounter()
+{
+    if (!PlayerbotAI::IsMelee(bot) || HasFelmystEarlyMoveStarted(botAI))
+        return false;
+
+    Unit* felmyst = GetEncounterBoss();
+    return felmyst && ShouldPositionInFelmystGroundStack(bot, felmyst);
+}
+
+bool FelmystEncapsulateOnMageOrPaladinTrigger::IsActiveInEncounter()
+{
+    uint8 const botClass = bot->getClass();
+    bool const isMage = botClass == CLASS_MAGE;
+    if (!isMage && botClass != CLASS_PALADIN)
+        return false;
+
+    if (!bot->HasAura(Id(SwpSpells::SPELL_ENCAPSULATE)))
+        return false;
+
+    if (isMage || !PlayerbotAI::IsTank(bot))
+        return true;
+
+    // A Paladin should not bubble if it is actively tanking, or assigned to tank, Felmyst.
+    Unit* felmyst = GetEncounterBoss();
+    return felmyst && felmyst->GetVictim() != bot && !PlayerbotAI::IsMainTank(bot);
+}
+
+// Vanish interrupts Encapsulate during its 1s cast.
+bool FelmystEncapsulateTargetingRogueTrigger::IsActiveInEncounter()
+{
+    if (bot->getClass() != CLASS_ROGUE || bot->HasAura(Id(SwpSpells::SPELL_ENCAPSULATE)) ||
+        bot->GetSpellHistory()->HasCooldown(Id(SwpSpells::SPELL_VANISH_RANK_1)))
+    {
+        return false;
+    }
+
+    return GetFelmystEncapsulateTarget(bot) == bot;
+}
+
+bool FelmystNearEncapsulatedPlayerTrigger::IsActiveInEncounter()
+{
+    Unit* felmyst = GetEncounterBoss();
+    if (!felmyst || felmyst->IsFlying())
+        return false;
+
+    return ShouldMoveAwayFromFelmystEncapsulateTarget(
+        bot, felmyst, GetFelmystEncapsulateTarget(bot));
+}
+
+bool FelmystPlayerHasGasNovaTrigger::IsActiveInEncounter()
 {
     if (bot->getClass() != CLASS_PRIEST)
         return false;
 
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
+    Unit* felmyst = GetEncounterBoss();
     if (!felmyst || felmyst->IsFlying())
         return false;
 
     return GetFelmystGasNovaDispelTarget(bot);
 }
 
-bool FelmystShouldAvoidDemonicVaporTrailsTrigger::IsActive()
+// The early move ends at takeoff, which clears the touchdown time it started under.
+bool FelmystTakeoffIsNearTrigger::HasEarlyMoveStarted() const
 {
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
-    if (!felmyst || !felmyst->IsFlying())
-        return false;
-
-    if (GetFelmystDemonicVaporSummonedByBot(bot))
-        return false;
-
-    FogOfCorruptionState fogState;
-    return !TryGetActiveFogOfCorruptionState(bot, felmyst, fogState);
+    FelmystEncounterState const* state = FindFelmystState(bot->GetInstanceId());
+    return _earlyMoveTouchdownMs && state && state->touchdownMs == _earlyMoveTouchdownMs;
 }
 
-bool FelmystBotIsDemonicVaporTargetTrigger::IsActive()
+bool FelmystTakeoffIsNearTrigger::IsActiveInEncounter()
 {
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
-    if (!felmyst || !felmyst->IsFlying())
+    Unit* felmyst = GetEncounterBoss();
+    if (!felmyst)
         return false;
 
-    FogOfCorruptionState fogState;
-    if (TryGetActiveFogOfCorruptionState(bot, felmyst, fogState))
-        return false;
+    AdvanceFelmystEncounterState(felmyst);
 
-    return IsFelmystDemonicVaporHeadNearBot(bot);
-}
-
-bool FelmystFogOfCorruptionIsActiveTrigger::IsActive()
-{
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
-    if (!felmyst || !felmyst->IsFlying())
-        return false;
-
-    FogOfCorruptionState fogState;
-    if (TryGetActiveFogOfCorruptionState(bot, felmyst, fogState))
+    // Once started, the early move stays on until takeoff. Otherwise it would switch off as the bot
+    // nears G0, and its ground position action would take it back to its stack.
+    if (HasEarlyMoveStarted())
         return true;
 
-    FogLane thirdPassLane = FogLane::None;
-    return TryGetFelmystPostThirdPassWindow(felmyst, thirdPassLane);
+    FelmystEncounterState const* state = FindFelmystState(bot->GetInstanceId());
+    if (!state || !IsFelmystEarlyMoveDue(bot, felmyst))
+        return false;
+
+    _earlyMoveTouchdownMs = state->touchdownMs;
+    return true;
 }
 
-bool FelmystMeleeCannotReachBossTrigger::IsActive()
+bool HasFelmystEarlyMoveStarted(PlayerbotAI* botAI)
+{
+    Trigger* trigger = botAI->GetAiObjectContext()->GetTrigger("felmyst takeoff is near");
+    return trigger && static_cast<FelmystTakeoffIsNearTrigger*>(trigger)->HasEarlyMoveStarted();
+}
+
+bool FelmystAirPhaseHasStartedTrigger::IsActiveInEncounter()
+{
+    Unit* felmyst = GetEncounterBoss();
+    if (!felmyst)
+        return false;
+
+    AdvanceFelmystEncounterState(felmyst);
+    return IsFelmystAirGroupMoveActive(bot, felmyst);
+}
+
+bool FelmystShouldAvoidDemonicVaporTrailsTrigger::IsActiveInEncounter()
+{
+    Unit* felmyst = GetEncounterBoss();
+    if (!felmyst)
+        return false;
+
+    AdvanceFelmystEncounterState(felmyst);
+    if (!felmyst->IsFlying() || GetFelmystOwnDemonicVapor(bot))
+        return false;
+
+    return GetFelmystFogLaneToClear(bot, felmyst) == FogLane::None;
+}
+
+bool FelmystTargetedByDemonicVaporTrigger::IsActiveInEncounter()
+{
+    Unit* felmyst = GetEncounterBoss();
+    return felmyst && felmyst->IsFlying() && GetFelmystOwnDemonicVapor(bot);
+}
+
+bool FelmystFogOfCorruptionIsActiveTrigger::IsActiveInEncounter()
+{
+    Unit* felmyst = GetEncounterBoss();
+    if (!felmyst)
+        return false;
+
+    AdvanceFelmystEncounterState(felmyst);
+    if (!felmyst->IsFlying())
+        return false;
+
+    return GetFelmystFogLaneToClear(bot, felmyst) != FogLane::None ||
+        GetFelmystPostThirdBreathLane(felmyst) != FogLane::None;
+}
+
+bool FelmystMeleeCannotReachFlyingBossTrigger::IsActiveInEncounter()
 {
     if (!PlayerbotAI::IsMelee(bot))
         return false;
 
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
+    Unit* felmyst = GetEncounterBoss();
     if (!felmyst || AI_VALUE(Unit*, "current target") != felmyst)
         return false;
 
     return IsFelmystAirPhaseTargetSuppressed(felmyst);
 }
 
-bool FelmystPlayerIsCharmedByFogTrigger::IsActive()
+bool FelmystPlayerIsCharmedByFogTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsDps(bot))
-        return false;
-
-    Unit* felmyst = AI_VALUE2(Unit*, "find target", "felmyst");
-    return felmyst && GetFelmystCharmedTarget(bot, felmyst);
+    return PlayerbotAI::IsDps(bot) && GetFelmystCharmedTarget(botAI);
 }
 
-bool FelmystShouldHoldDpsWhileLandingTrigger::IsActive()
+bool FelmystShouldHoldDpsWhileLandingTrigger::IsActiveInEncounter()
 {
-    return EncounterHelpers::IsMechanicTrackerBot(bot, SWP_MAP_ID) && AI_VALUE2(Unit*, "find target", "felmyst");
+    return IsMechanicTrackerBot(bot, MAP_THE_SUNWELL);
+}
+
+bool FelmystLandingDpsHoldIsActiveTrigger::IsActiveInEncounter()
+{
+    return IsFelmystLandingDpsHoldActive(bot);
+}
+
+bool FelmystShouldManagePetAggressionTrigger::IsActiveInEncounter()
+{
+    if (!HasControllableMinion(bot))
+        return false;
+
+    return IsMinionStanceWrongForHold(bot, IsFelmystPetHoldActive(bot));
 }
 
 // Eredar Twins
 
-bool EredarTwinsMeleeIsAtBalconyTrigger::IsActive()
+bool EredarTwinsShouldLeaveBalconyTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsMelee(bot))
-        return false;
-
     if (bot->GetPositionZ() <= EREDAR_TWINS_BALCONY_Z)
         return false;
 
-    return AI_VALUE2(Unit*, "find target", "grand warlock alythess");
+    Unit* alythess = FindAlythess(bot);
+    Unit* sacrolash = FindSacrolash(bot);
+    if (IsEredarTwinsConflagrationTarget(bot, alythess, sacrolash))
+        return false;
+
+    if (PlayerbotAI::IsMelee(bot))
+        return true;
+
+    // A ranged bot Sacrolash is chasing jumps down so she doesn't run up the ramp to the balcony.
+    if (sacrolash)
+        return sacrolash->GetVictim() == bot;
+
+    // Healers wait out any Conflagration, since its target may be on the balcony, out of reach from
+    // below.
+    return !PlayerbotAI::IsHeal(bot) || !IsEredarTwinsConflagrationActive(bot, alythess, nullptr);
 }
 
-bool EredarTwinsPullingBossesTrigger::IsActive()
+// Hunters misdirect all through phase 1 and not in phase 2.
+bool EredarTwinsHunterShouldMisdirectTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_HUNTER)
-        return false;
-
-    Unit* alythess = AI_VALUE2(Unit*, "find target", "grand warlock alythess");
-    return alythess && alythess->GetHealthPct() > 90.0f;
+    return bot->getClass() == CLASS_HUNTER && CanUseMisdirection(bot) && FindSacrolash(bot);
 }
 
-bool EredarTwinsSacrolashEngagedByTwoTanksTrigger::IsActive()
+bool EredarTwinsSacrolashShouldBeTankedTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsTank(bot))
+    if (bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z || !IsSacrolashTank(bot))
         return false;
 
-    if (bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z)
-        return false;
-
-    return AI_VALUE2(Unit*, "find target", "lady sacrolash") &&
-        IsAnySacrolashTank(bot);
+    Unit* sacrolash = FindSacrolash(bot);
+    return sacrolash && !IsEredarTwinsConflagrationTarget(bot, FindAlythess(bot), sacrolash);
 }
 
-bool EredarTwinsAlythessEngagedByFirstAssistTankTrigger::IsActive()
+bool EredarTwinsAlythessShouldBeTankedTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsTank(bot))
+    if (bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z || !IsAlythessTank(bot))
         return false;
 
-    if (bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z)
-        return false;
-
-    return AI_VALUE2(Unit*, "find target", "grand warlock alythess") &&
-        IsAlythessTank(bot);
+    return !IsEredarTwinsConflagrationTarget(bot, FindAlythess(bot), FindSacrolash(bot));
 }
 
-bool EredarTwinsBossesEngagedByRangedTrigger::IsActive()
+bool EredarTwinsRangedShouldStackOnBalconyTrigger::IsActiveInEncounter()
 {
     if (!PlayerbotAI::IsRanged(bot))
         return false;
 
-    if (!AI_VALUE2(Unit*, "find target", "grand warlock alythess"))
+    Unit* sacrolash = FindSacrolash(bot);
+    if (!sacrolash || sacrolash->GetVictim() == bot)
         return false;
 
-    return GetEredarTwinsConflagrationTarget(bot) != bot;
+    return !IsEredarTwinsConflagrationTarget(bot, FindAlythess(bot), sacrolash);
 }
 
-bool EredarTwinsOnlyOneBossRemainsTrigger::IsActive()
+bool EredarTwinsOnlyAlythessRemainsTrigger::IsActiveInEncounter()
 {
     if (bot->GetPositionZ() > EREDAR_TWINS_BALCONY_Z)
         return false;
 
-    if (!AI_VALUE2(Unit*, "find target", "grand warlock alythess") ||
-        AI_VALUE2(Unit*, "find target", "lady sacrolash"))
-    {
-        return false;
-    }
-
-    if (GetEredarTwinsConflagrationTarget(bot) == bot)
+    if (IsAlythessTank(bot) || FindSacrolash(bot))
         return false;
 
-    return !IsAlythessTank(bot);
+    return !IsEredarTwinsConflagrationTarget(bot, FindAlythess(bot), nullptr);
 }
 
-bool EredarTwinsBotHasTooManyFlameTouchedStacksTrigger::IsActive()
+bool EredarTwinsAlythessTargetsNonTankTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_ROGUE && bot->getClass() != CLASS_MAGE &&
-        bot->getClass() != CLASS_PALADIN)
-    {
+    return IsHoldingAlythessAggro(bot, FindAlythess(bot));
+}
+
+bool EredarTwinsTooManyFlameTouchedStacksTrigger::IsActiveInEncounter()
+{
+    uint8 const botClass = bot->getClass();
+    if (botClass != CLASS_ROGUE && botClass != CLASS_MAGE && botClass != CLASS_PALADIN)
         return false;
-    }
 
     if (PlayerbotAI::IsTank(bot))
         return false;
 
-    Aura* flameSear = bot->GetAura(
-        static_cast<uint32>(SwpSpells::SPELL_FLAME_SEAR));
-    if (!flameSear || flameSear->GetDuration() > 2000)
+    Aura const* flameSear = bot->GetAura(Id(SwpSpells::SPELL_FLAME_SEAR));
+    if (!flameSear || flameSear->GetDuration() < FLAME_SEAR_MIN_REMAINING_MS)
         return false;
 
-    Aura* flameTouched = bot->GetAura(
-        static_cast<uint32>(SwpSpells::SPELL_FLAME_TOUCHED));
-    return flameTouched && flameTouched->GetStackAmount() >= 5;
+    Aura const* flameTouched = bot->GetAura(Id(SwpSpells::SPELL_FLAME_TOUCHED));
+    return flameTouched && flameTouched->GetStackAmount() >= FLAME_TOUCHED_PROTECT_STACKS;
 }
 
-bool EredarTwinsDeterminingDpsPriorityTrigger::IsActive()
+bool EredarTwinsShouldHoldDpsAtStartTrigger::IsActiveInEncounter()
 {
-    if (!AI_VALUE2(Unit*, "find target", "grand warlock alythess"))
+    EredarTwinsEncounterState const* state = FindEredarTwinsState(bot->GetInstanceId());
+    if (state && state->dpsHoldStartMs)
         return false;
 
-    return !IsAnySacrolashTank(bot) && !IsAlythessTank(bot);
+    return GetEncounterBoss() && IsMechanicTrackerBot(bot, MAP_THE_SUNWELL);
 }
 
-bool EredarTwinsBotHasConflagrationTrigger::IsActive()
+bool EredarTwinsShouldFocusAttacksTrigger::IsActiveInEncounter()
 {
-    return AI_VALUE2(Unit*, "find target", "lady sacrolash") &&
-        GetEredarTwinsConflagrationTarget(bot) == bot;
+    // Sacrolash tanks are included only to attack Alythess after Sacrolash is dead.
+    return !PlayerbotAI::IsTank(bot) || (!IsAlythessTank(bot) && !FindSacrolash(bot));
 }
 
-bool EredarTwinsSacrolashVictimHasConflagrationTrigger::IsActive()
+bool EredarTwinsShouldManagePetAggressionTrigger::IsActiveInEncounter()
 {
-    Unit* sacrolash = AI_VALUE2(Unit*, "find target", "lady sacrolash");
-    if (!sacrolash)
+    if (!HasControllableMinion(bot))
         return false;
 
-    Player* conflagTarget = GetEredarTwinsConflagrationTarget(bot);
-    if (!conflagTarget || conflagTarget == bot)
+    return IsMinionStanceWrongForHold(bot, IsEredarTwinsStartHoldWindowActive(bot));
+}
+
+// Vanish interrupts the Conflagration cast, so a rogue that can Vanish does not need to run. In the
+// very unlikely event that the rogue cannot Vanish during the cast but does while the missile is
+// in-flight, the missile still lands and damages party members in range, but the rogue is not
+// damaged or disoriented due to Vanish's SPELL_EFFECT_SANCTUARY, so it is still worth the cooldown.
+bool EredarTwinsConflagrationTargetingRogueTrigger::IsActiveInEncounter()
+{
+    if (bot->getClass() != CLASS_ROGUE || bot->HasAura(Id(SwpSpells::SPELL_CONFLAGRATION)) ||
+        bot->GetSpellHistory()->HasCooldown(Id(SwpSpells::SPELL_VANISH_RANK_1)))
+    {
+        return false;
+    }
+
+    return IsEredarTwinsConflagrationTarget(bot, FindAlythess(bot), FindSacrolash(bot));
+}
+
+bool EredarTwinsActiveConflagrationTargetTrigger::IsActiveInEncounter()
+{
+    return IsEredarTwinsConflagrationTarget(bot, FindAlythess(bot), FindSacrolash(bot));
+}
+
+bool EredarTwinsConflagrationTargetIsStunnedTrigger::IsActiveInEncounter()
+{
+    uint8 const botClass = bot->getClass();
+    if (botClass != CLASS_PALADIN && botClass != CLASS_PRIEST)
         return false;
 
-    return sacrolash->GetVictim() == conflagTarget;
+    return FindEredarTwinsStunnedConflagrationTarget(bot);
 }
 
 // M'uru
 
-bool MuruVoidSentinelOrEntropiusHasAppearedTrigger::IsActive()
+bool MuruHunterShouldMisdirectTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_HUNTER)
+    if (bot->getClass() != CLASS_HUNTER || !CanUseMisdirection(bot))
         return false;
 
-    Unit* entropius = AI_VALUE2(Unit*, "find target", "entropius");
-    if (entropius && entropius->GetHealthPct() > 80.0f)
+    Unit* voidSentinel = FindThreatTarget(bot, "void sentinel");
+    if (voidSentinel && voidSentinel->GetHealthPct() > MURU_MISDIRECT_MIN_TARGET_HEALTH_PCT)
         return true;
 
-    Unit* voidSentinel = AI_VALUE2(Unit*, "find target", "void sentinel");
-    return voidSentinel && voidSentinel->GetHealthPct() > 80.0f;
+    Unit* entropius = FindThreatTarget(bot, "entropius");
+    return entropius && entropius->GetHealthPct() > MURU_MISDIRECT_MIN_TARGET_HEALTH_PCT;
 }
 
-bool MuruBossTransformedIntoEntropiusTrigger::IsActive()
+bool MuruEntropiusShouldBeTankedTrigger::IsActiveInEncounter()
 {
-    return PlayerbotAI::IsMainTank(bot) && AI_VALUE2(Unit*, "find target", "entropius");
+    if (!PlayerbotAI::IsTank(bot) || !PlayerbotAI::IsMainTank(bot))
+        return false;
+
+    Unit* entropius = FindThreatTarget(bot, "entropius");
+    return entropius && AI_VALUE(Unit*, "current target") != entropius;
 }
 
-bool MuruBossesEngagedByRangedTrigger::IsActive()
-{
-    return PlayerbotAI::IsRanged(bot) && AI_VALUE2(Unit*, "find target", "m'uru");
-}
-
-bool MuruDeterminingDpsPriorityTrigger::IsActive()
-{
-    return PlayerbotAI::IsDps(bot) && AI_VALUE2(Unit*, "find target", "m'uru");
-}
-
-bool MuruVoidSentinelPulsesShadowTrigger::IsActive()
+bool MuruTankIsAttackingHeldMuruTrigger::IsActiveInEncounter()
 {
     if (!PlayerbotAI::IsTank(bot))
         return false;
 
-    if (AI_VALUE2(Unit*, "find target", "void sentinel"))
-        return true;
-
-    if (!PlayerbotAI::IsAssistTankOfIndex(bot, 0, true))
-        return false;
-
-    Unit* muru = AI_VALUE2(Unit*, "find target", "m'uru");
-    return muru && muru->GetHealth() > 1;
+    Unit* muru = GetEncounterBoss();
+    return muru && IsAttackingTarget(bot, muru) && IsMuruHeldForBot(botAI, muru);
 }
 
-bool MuruAddsSpawnAtEntranceTrigger::IsActive()
+bool MuruTankHasNothingToTankWhileMuruIsHeldTrigger::IsActiveInEncounter()
 {
-    Unit* muru = AI_VALUE2(Unit*, "find target", "m'uru");
-    if (!muru || muru->GetHealth() == 1)
+    if (!PlayerbotAI::IsTank(bot))
         return false;
 
+    Unit* target = AI_VALUE(Unit*, "current target");
+    if (target && target->IsAlive() && !IsMuruVoidSentinelTankedByOther(bot, target))
+        return false;
+
+    Unit* muru = GetEncounterBoss();
+    return muru && IsMuruHeldForBot(botAI, muru);
+}
+
+bool MuruRangedShouldStackOrSpreadTrigger::IsActiveInEncounter()
+{
+    return PlayerbotAI::IsRanged(bot);
+}
+
+// The tracker is checked before state because this trigger needs to run through all of phase 1.
+bool MuruShouldHoldDpsOnEntropiusTrigger::IsActiveInEncounter()
+{
+    if (!IsMechanicTrackerBot(bot, MAP_THE_SUNWELL))
+        return false;
+
+    MuruEncounterState const* state = FindMuruState(bot->GetInstanceId());
+    if (state && state->entropiusDpsHoldStartMs)
+        return false;
+
+    return FindThreatTarget(bot, "entropius");
+}
+
+bool MuruShouldAssignDpsPriorityTrigger::IsActiveInEncounter()
+{
+    return PlayerbotAI::IsDps(bot);
+}
+
+bool MuruVoidSentinelShouldBeTankedTrigger::IsActiveInEncounter()
+{
+    return PlayerbotAI::IsTank(bot) && FindThreatTarget(bot, "void sentinel");
+}
+
+bool MuruEntranceShouldBeGuardedTrigger::IsActiveInEncounter()
+{
     if (!PlayerbotAI::IsAssistTankOfIndex(bot, 1, true))
         return false;
 
-    Unit* voidSentinel = AI_VALUE2(Unit*, "find target", "void sentinel");
+    Unit* muru = GetEncounterBoss();
+    if (!IsMuruPhaseActive(muru))
+        return false;
+
+    Unit* voidSentinel = FindThreatTarget(bot, "void sentinel");
     if (voidSentinel && voidSentinel->GetVictim() == bot)
         return false;
 
-    return !AI_VALUE2(Unit*, "find target", "shadowsword fury mage") &&
-        !AI_VALUE2(Unit*, "find target", "shadowsword berserker");
+    return !FindThreatTarget(bot, "shadowsword fury mage") &&
+        !FindThreatTarget(bot, "shadowsword berserker");
 }
 
-bool MuruDarkFiendsSpawnedTrigger::IsActive()
+bool MuruDarkFiendsSpawnedTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_PRIEST && bot->getClass() != CLASS_SHAMAN)
-        return false;
+    uint8 const botClass = bot->getClass();
+    if (botClass == CLASS_PRIEST)
+        return IsMuruDarkFiendInSpellReach(botAI, Id(SwpSpells::SPELL_DISPEL_MAGIC_RANK_1));
 
-    return AI_VALUE2(Unit*, "find target", "dark fiend");
+    return botClass == CLASS_SHAMAN &&
+        IsMuruDarkFiendInSpellReach(botAI, Id(SwpSpells::SPELL_PURGE_RANK_1));
 }
 
-bool MuruEntropiusSpawnsDarknessPoolsTrigger::IsActive()
-{
-    if (!AI_VALUE2(Unit*, "find target", "entropius"))
-        return false;
-
-    if (AI_VALUE2(Unit*, "find target", "dark fiend"))
-        return true;
-
-    constexpr float searchRadius = 20.0f;
-    return bot->FindNearestCreature(
-        static_cast<uint32>(SwpNpcs::NPC_DARKNESS), searchRadius, true);
-}
-
-bool MuruDarknessIsComingTrigger::IsActive()
+bool MuruDarknessIsActiveTrigger::IsActiveInEncounter()
 {
     if (!PlayerbotAI::IsMelee(bot))
         return false;
 
-    Unit* muru = AI_VALUE2(Unit*, "find target", "m'uru");
-    if (!muru || muru->GetHealth() == 1)
+    Unit* muru = GetEncounterBoss();
+    if (!IsMuruDarknessActive(muru))
         return false;
 
-    return TryGetMuruDarknessActiveState(bot, muru);
+    // Darkness lasts 20s, and Entropius is summoned 9s after M'uru's phase ends, so Darkness cast
+    // late in phase 1 can still be up. The main tank must go in anyway to pick up Entropius.
+    return IsMuruPhaseActive(muru) || !PlayerbotAI::IsTank(bot) ||
+        !PlayerbotAI::IsMainTank(bot) || !FindThreatTarget(bot, "entropius");
 }
 
-bool MuruTheSingularityIsNearTrigger::IsActive()
+bool MuruBerserkerHasFlurryTrigger::IsActiveInEncounter()
 {
-    Unit* entropius = AI_VALUE2(Unit*, "find target", "entropius");
-    if (!entropius)
-        return false;
-
-    constexpr float searchRadius = 30.0f;
-    return bot->FindNearestCreature(
-        static_cast<uint32>(SwpNpcs::NPC_SINGULARITY), searchRadius, true);
+    return FindMuruBerserkerToStun(botAI);
 }
 
-bool MuruBerserkerIsBuffedWithFlurryTrigger::IsActive()
+bool MuruBerserkerCanBeDisarmedTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_DRUID && bot->getClass() != CLASS_PALADIN &&
-        bot->getClass() != CLASS_ROGUE && bot->getClass() != CLASS_WARLOCK &&
-        bot->getClass() != CLASS_WARRIOR)
-    {
-        return false;
-    }
-
-    Unit* berserker = AI_VALUE2(Unit*, "find target", "shadowsword berserker");
-    return berserker && berserker->HasAura(
-        static_cast<uint32>(SwpSpells::SPELL_FLURRY));
+    return FindMuruBerserkerToDisarm(botAI, GetReadyBerserkerDisarm(bot));
 }
 
-bool MuruFuryMageCastingFelFireballTrigger::IsActive()
+bool MuruFuryMageCastingFelFireballTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() == CLASS_DRUID || bot->getClass() == CLASS_PALADIN ||
-        bot->getClass() == CLASS_PRIEST || bot->getClass() == CLASS_WARLOCK)
-    {
-        return false;
-    }
-
-    Unit* furyMage = AI_VALUE2(Unit*, "find target", "shadowsword fury mage");
-    return furyMage && furyMage->HasUnitState(UNIT_STATE_CASTING) &&
-        furyMage->FindCurrentSpellBySpellId(static_cast<uint32>(SwpSpells::SPELL_FEL_FIREBALL));
+    return FindMuruFuryMageToInterrupt(botAI);
 }
 
-bool MuruFuryMageIsBuffedWithSpellFuryTrigger::IsActive()
+bool MuruFuryMageHasSpellFuryTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_MAGE)
-        return false;
-
-    Unit* furyMage = AI_VALUE2(Unit*, "find target", "shadowsword fury mage");
-    return furyMage && furyMage->HasAura(
-        static_cast<uint32>(SwpSpells::SPELL_SPELL_FURY));
+    return FindMuruFuryMageToSpellsteal(botAI);
 }
 
-bool MuruVoidSpawnAvailableForEnslaveTrigger::IsActive()
+bool MuruVoidSpawnAvailableForEnslaveTrigger::IsActiveInEncounter()
 {
     if (bot->getClass() != CLASS_WARLOCK || bot->GetCharm())
         return false;
 
-    Unit* muru = AI_VALUE2(Unit*, "find target", "m'uru");
-    if (!muru)
-        return false;
-
-    return FindAvailableVoidSpawnForEnslave(bot);
+    return FindAvailableVoidSpawnForEnslave(botAI);
 }
 
-bool MuruWarlockHasEnslavedVoidSpawnTrigger::IsActive()
+bool MuruWarlockHasEnslavedVoidSpawnTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_WARLOCK)
+    return bot->getClass() == CLASS_WARLOCK && GetEnslavedVoidSpawn(bot);
+}
+
+bool MuruVoidZoneIsNearTrigger::IsActiveInEncounter()
+{
+    return !IsMuruPhaseActive(GetEncounterBoss()) && IsMuruVoidZoneNear(botAI);
+}
+
+// Phase 1 fiends spawn around M'uru, where Mass Dispel kills them before they reach anyone, so
+// no one needs to move away from them.
+bool MuruDarkFiendIsNearTrigger::IsActiveInEncounter()
+{
+    return !IsMuruPhaseActive(GetEncounterBoss()) && IsMuruDarkFiendNear(botAI);
+}
+
+bool MuruTheSingularityIsNearTrigger::IsActiveInEncounter()
+{
+    Unit* entropius = FindThreatTarget(bot, "entropius");
+    if (!entropius)
         return false;
 
-    Unit* charm = bot->GetCharm();
-    if (!charm || !charm->IsAlive() ||
-        charm->GetEntry() != static_cast<uint32>(SwpNpcs::NPC_VOID_SPAWN))
-    {
-        return false;
-    }
+    Creature* singularity = GetNearestMuruSingularity(bot);
+    return singularity && bot->GetExactDist(singularity) < GetSingularityClearance(bot, entropius);
+}
 
-    return AI_VALUE2(Unit*, "find target", "m'uru");
+// An enslaved Void Spawn is commanded by its own action, so its stance isn't managed here.
+bool MuruShouldManagePetAggressionTrigger::IsActiveInEncounter()
+{
+    if (!HasControllableMinion(bot) || GetEnslavedVoidSpawn(bot))
+        return false;
+
+    return IsMinionStanceWrongForHold(bot, ShouldMuruPetsBePassive(botAI, GetEncounterBoss()));
+}
+
+bool MuruPetShouldSwitchTargetTrigger::IsActiveInEncounter()
+{
+    Pet* pet = bot->GetPet();
+    if (!pet || !pet->IsAlive())
+        return false;
+
+    Unit* muru = GetEncounterBoss();
+    bool const shouldBePassive = ShouldMuruPetsBePassive(botAI, muru);
+    if (pet->HasReactState(REACT_PASSIVE) && !shouldBePassive)
+        return false;
+
+    if (Unit* target = GetMuruPetTarget(botAI, pet, muru))
+        return pet->GetVictim() != target;
+
+    return shouldBePassive && muru && pet->GetVictim() == muru;
 }
 
 // Kil'jaeden <The Deceiver>
 
-bool KiljaedenEncounterHasBegunTrigger::IsActive()
+bool KiljaedenHandsOfTheDeceiverAreActiveTrigger::IsActiveInEncounter()
 {
-    return EncounterHelpers::IsMechanicTrackerBot(bot, SWP_MAP_ID) &&
-        AI_VALUE2(Unit*, "find target", "hand of the deceiver");
+    return !GetKiljaedenHands(botAI).empty();
 }
 
-bool KiljaedenHandsOfTheDeceiverAreActiveTrigger::IsActive()
-{
-    return AI_VALUE2(Unit*, "find target", "hand of the deceiver");
-}
-
-bool KiljaedenBossEngagedByTanksTrigger::IsActive()
+bool KiljaedenHandsShouldBeTankedSeparatelyTrigger::IsActiveInEncounter()
 {
     if (!PlayerbotAI::IsTank(bot))
         return false;
 
-    Unit* kiljaeden = AI_VALUE2(Unit*, "find target", "kil'jaeden");
-    if (!kiljaeden || HasKiljaedenDragonAura(bot) ||
-        IsKiljaedenCastingDarknessOfAThousandSouls(kiljaeden))
-    {
-        return false;
-    }
-
-    if (kiljaeden->GetHealthPct() > 85.0f)
-        return true;
-
-    if (PlayerbotAI::IsMainTank(bot))
-        return true;
-
-    constexpr float searchRadius = 100.0f;
-    if (AI_VALUE2(Unit*, "find target", "sinister reflection") ||
-        bot->FindNearestCreature(
-            static_cast<uint32>(SwpNpcs::NPC_SINISTER_REFLECTION), searchRadius, true))
-    {
-        return false;
-    }
-
-    return true;
+    Unit* hand = GetKiljaedenTankedHand(botAI);
+    return hand && AI_VALUE(Unit*, "current target") != hand;
 }
 
-bool KiljaedenBossEngagedByMeleeTrigger::IsActive()
+bool KiljaedenHunterShouldMisdirectTrigger::IsActiveInEncounter()
 {
-    if (PlayerbotAI::IsRanged(bot) || PlayerbotAI::IsTank(bot))
+    if (bot->getClass() != CLASS_HUNTER || !CanUseMisdirection(bot))
         return false;
 
-    Unit* kiljaeden = AI_VALUE2(Unit*, "find target", "kil'jaeden");
-    if (!kiljaeden || HasKiljaedenDragonAura(bot) ||
-        IsKiljaedenCastingDarknessOfAThousandSouls(kiljaeden))
-    {
-        return false;
-    }
+    Unit* hand = nullptr;
+    Player* tank = nullptr;
+    return TryGetKiljaedenMisdirect(botAI, hand, tank) && hand->GetVictim() != tank;
+}
 
-    if (kiljaeden->GetHealthPct() <= 85.0f)
+bool KiljaedenShouldHoldDpsAtStartTrigger::IsActiveInEncounter()
+{
+    KiljaedenEncounterState const* state = FindKiljaedenState(bot->GetInstanceId());
+    if (state && state->dpsHoldStartMs)
+        return false;
+
+    // Kil'jaeden becoming attackable puts the raid on his threat list. Not until then does the
+    // tracker start the hold's clock, ensuring no bot attacks Kil'jaeden before it starts.
+    return GetEncounterBoss() && IsMechanicTrackerBot(bot, MAP_THE_SUNWELL);
+}
+
+bool KiljaedenDpsHoldIsActiveTrigger::IsActiveInEncounter()
+{
+    return IsKiljaedenStartDpsHoldActive(botAI);
+}
+
+bool KiljaedenShouldBeTankedTrigger::IsActiveInEncounter()
+{
+    return PlayerbotAI::IsTank(bot) && AreKiljaedenPositionsActive(bot);
+}
+
+bool KiljaedenMeleeShouldSplitIntoTwoGroupsTrigger::IsActiveInEncounter()
+{
+    return PlayerbotAI::IsMelee(bot) && !PlayerbotAI::IsTank(bot) &&
+        AreKiljaedenPositionsActive(bot);
+}
+
+bool KiljaedenRangedShouldKeepFormationTrigger::IsActiveInEncounter()
+{
+    if (!PlayerbotAI::IsRanged(bot) || !AreKiljaedenPositionsActive(bot))
+        return false;
+
+    // Allow Demo Locks with Metamorphosis to AoE the Reflections they can reach without entering
+    // the Knockback because of their extremely strong AoE damage.
+    if (bot->getClass() != CLASS_WARLOCK || !bot->HasAura(Id(SwpSpells::SPELL_METAMORPHOSIS)))
+        return true;
+
+    for (ObjectGuid const& guid : context->GetValue<GuidVector>("attackers")->RefGet())
     {
-        constexpr float searchRadius = 50.0f;
-        if (AI_VALUE2(Unit*, "find target", "sinister reflection") ||
-            bot->FindNearestCreature(
-                static_cast<uint32>(SwpNpcs::NPC_SINISTER_REFLECTION), searchRadius, true))
+        Unit* unit = botAI->GetUnit(guid);
+        if (unit && unit->GetEntry() == Id(SwpNpcs::NPC_SINISTER_REFLECTION) &&
+            !IsMeleeBlockedByKiljaedenKnockback(*bot, *unit))
         {
             return false;
         }
@@ -777,118 +827,57 @@ bool KiljaedenBossEngagedByMeleeTrigger::IsActive()
     return true;
 }
 
-bool KiljaedenBossEngagedByRangedTrigger::IsActive()
+bool KiljaedenFireBloomOnImmunityClassTrigger::IsActiveInEncounter()
 {
-    if (!PlayerbotAI::IsRanged(bot))
+    if (!bot->HasAura(Id(SwpSpells::SPELL_FIRE_BLOOM)))
         return false;
 
-    Unit* kiljaeden = AI_VALUE2(Unit*, "find target", "kil'jaeden");
-    if (!kiljaeden || HasKiljaedenDragonAura(bot) ||
-        IsKiljaedenCastingDarknessOfAThousandSouls(kiljaeden))
-    {
-        return false;
-    }
-
-    // Let the demo lock go AoE down the reflections
-    if (bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_METAMORPHOSIS)))
-        return false;
-
-    return true;
+    Unit* kiljaeden = GetEncounterBoss();
+    return kiljaeden && CanClearKiljaedenFireBloomWithImmunity(bot, kiljaeden);
 }
 
-bool KiljaedenBotHasFireBloomTrigger::IsActive()
+bool KiljaedenCastingDarknessOfAThousandSoulsTrigger::IsActiveInEncounter()
 {
-    if (bot->getClass() != CLASS_ROGUE && bot->getClass() != CLASS_MAGE &&
-        bot->getClass() != CLASS_PALADIN)
-    {
-        return false;
-    }
-
-    if (PlayerbotAI::IsTank(bot))
-        return false;
-
-    if (!bot->HasAura(static_cast<uint32>(SwpSpells::SPELL_FIRE_BLOOM)))
-        return false;
-
-    Unit* kiljaeden = AI_VALUE2(Unit*, "find target", "kil'jaeden");
-    return kiljaeden && kiljaeden->GetHealthPct() < 55.0f;
-}
-
-bool KiljaedenSaysChaosDestructionOblivionTrigger::IsActive()
-{
-    Unit* kiljaeden = AI_VALUE2(Unit*, "find target", "kil'jaeden");
-    if (!kiljaeden)
-        return false;
-
     if (HasKiljaedenDragonAura(bot))
         return false;
 
-    return IsKiljaedenCastingDarknessOfAThousandSouls(kiljaeden);
+    Unit* kiljaeden = GetEncounterBoss();
+    return kiljaeden && IsKiljaedenCastingDarknessOfAThousandSouls(kiljaeden);
 }
 
-bool KiljaedenDragonOrbIsActiveTrigger::IsActive()
+bool KiljaedenDragonOrbIsActiveTrigger::IsActiveInEncounter()
 {
-    Unit* kiljaeden = AI_VALUE2(Unit*, "find target", "kil'jaeden");
-    if (!kiljaeden || kiljaeden->GetHealthPct() > 85.0f)
+    if (GetKiljaedenDragonOrbUser(bot) != bot || HasKiljaedenDragonAura(bot))
         return false;
 
-    if (HasKiljaedenDragonAura(bot))
+    Unit* kiljaeden = GetEncounterBoss();
+    if (!kiljaeden || kiljaeden->GetHealthPct() > KILJAEDEN_PHASE3_HEALTH_PCT)
         return false;
 
-    if (GetKiljaedenDragonOrbUser(bot) != bot)
-        return false;
-
-    bool orbInUse = false;
-    bool result = false;
-
-    for (uint32 const orbEntry : KILJAEDEN_DRAGON_ORB_ENTRIES)
+    for (GameObject* orb : GetKiljaedenDragonOrbs(bot))
     {
-        GameObject* orb = bot->FindNearestGameObject(orbEntry, 200.0f, true);
-        if (!orb)
-            continue;
-
-        bool const inUse = orb->HasGameObjectFlag(GO_FLAG_IN_USE);
-
-        if (inUse)
-            orbInUse = true;
-
-        if (!orb->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE))
-            result = true;
+        if (!orb->HasGameObjectFlag(GO_FLAG_IN_USE) &&
+            !orb->HasGameObjectFlag(GO_FLAG_NOT_SELECTABLE))
+        {
+            return true;
+        }
     }
 
-    if (orbInUse)
-        result = true;
-
-    return result;
+    return false;
 }
 
-bool KiljaedenBotHasStaleRootAfterDragonTrigger::IsActive()
+bool KiljaedenBotControlsDragonTrigger::IsActiveInEncounter()
 {
-    Unit* kiljaeden = AI_VALUE2(Unit*, "find target", "kil'jaeden");
-    if (!kiljaeden || kiljaeden->GetHealthPct() > 85.0f)
-        return false;
-
-    if (GetKiljaedenDragonOrbUser(bot) != bot)
-        return false;
-
-    constexpr uint32 orbUseGraceMs = 2000;
-    if (HasKiljaedenDragonAura(bot) || !bot->IsRooted() ||
-        bot->HasUnitState(UNIT_STATE_LOST_CONTROL) ||
-        HasRecentKiljaedenDragonOrbUse(bot, orbUseGraceMs))
-    {
-        return false;
-    }
-
-    return bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == NULL_MOTION_TYPE;
+    return HasKiljaedenDragonAura(bot) && GetKiljaedenControlledDragon(bot);
 }
 
-bool KiljaedenBotControlsDragonTrigger::IsActive()
+// Shield of the Blue stuns the dragon that casts it. The dragon dies on the last tick of its
+// second Shield, before the stun expires. The possession ends before the stun is removed,
+// so the unroot is applied to the dragon, while the orb user bot is left with the root flag set.
+bool KiljaedenStaleRootAfterDragonTrigger::IsActiveInEncounter()
 {
-    if (!AI_VALUE2(Unit*, "find target", "kil'jaeden"))
+    if (!HasUsedKiljaedenDragonOrb(bot) || HasKiljaedenDragonAura(bot))
         return false;
 
-    if (!HasKiljaedenDragonAura(bot))
-        return false;
-
-    return GetKiljaedenControlledDragon(bot);
+    return HasStaleRootFlag(bot);
 }
