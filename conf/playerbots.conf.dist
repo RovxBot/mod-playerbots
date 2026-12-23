@@ -1469,7 +1469,7 @@ Playerbots.ProfessionLoopInterval = 1200
 Playerbots.ProfessionLoopBatchSize = 4
 
 # Stop posting when this bot already owns this many active auctions, including other sources.
-# Counts are maintained by auction events; bots do not scan live auction listings.
+# Auction events keep the counts current.
 # Range: 1-100. Default: 12.
 Playerbots.ProfessionMaxAuctions = 12
 
@@ -1479,6 +1479,17 @@ Playerbots.ProfessionMaxAuctions = 12
 # Prices cover the vendor value after auction cut. Items are considered in random order; no live listing scans.
 # Listings last 12 hours and the core charges the normal deposit. Range: 1-100. Default: 5.
 Playerbots.ProfessionAuctionPriceMultiplier = 5.0
+
+# Buy missing reagents for one craft when carried materials, refinement and vendors cannot fill the plan.
+# Buy at most four lots, each with at most twice the missing count. Collect the items before the craft.
+# Auction purchases share a limit of 10% of the bot's gold per profession run, with money set aside for essentials.
+# Default: 1 (enabled). Requires EnableProfessionLoop.
+Playerbots.ProfessionBuyMaterials = 1
+
+# Check a rotating sample of armor and weapons for upgrades. Buy at most one upgrade per profession run.
+# Use the bot's stat weights and compare prices with the same estimate used for sales.
+# Default: 1 (enabled). Requires EnableProfessionLoop.
+Playerbots.ProfessionBuyGear = 1
 
 # Radius (yards) of the new RPG strategy's NPC and gameobject scans. Cost grows with the square of the radius.
 # Default: 150.0

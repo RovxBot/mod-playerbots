@@ -265,7 +265,8 @@ ItemUsage ItemUsageValue::QueryItemUsageForToken(ItemTemplate const* proto)
     return best;
 }
 
-ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId)
+ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, int32 randomPropertyId,
+                                                 bool replaceBroken)
 {
     if (bot->CanUseItem(itemProto) != EQUIP_ERR_OK)
         return ITEM_USAGE_NONE;
@@ -471,7 +472,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         }
 
         // Item is not better but current item is broken and new one is not.
-        if (oldItemIsBroken && !itemIsBroken)
+        if (replaceBroken && oldItemIsBroken && !itemIsBroken)
             return ITEM_USAGE_EQUIP;
     }
     return ITEM_USAGE_NONE;
@@ -1203,4 +1204,10 @@ ItemUsage ItemUpgradeValue::Calculate()
         return QueryItemUsageForAmmo(proto);
 
     return ITEM_USAGE_NONE;
+}
+
+bool ItemUpgradeValue::IsUpgradeForPurchase(ItemTemplate const* proto, int32 randomPropertyId)
+{
+    ItemUsage const usage = QueryItemUsageForEquip(proto, randomPropertyId, false);
+    return usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE;
 }

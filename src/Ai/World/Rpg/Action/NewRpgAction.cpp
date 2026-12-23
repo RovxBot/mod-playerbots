@@ -273,8 +273,7 @@ bool NewRpgStatusUpdateAction::Execute(Event /*event*/)
 
         case RPG_DO_PROFESSIONS:
         {
-            constexpr uint32 PROFESSION_RUN_DURATION = 15 * MINUTE * IN_MILLISECONDS;
-            if (!ProfessionMgr::CanRun(botAI) || info.HasStatusPersisted(PROFESSION_RUN_DURATION))
+            if (!ProfessionMgr::CanRun(botAI) || info.HasStatusPersisted(ProfessionMgr::MAX_RUN_DURATION))
             {
                 ProfessionMgr::Finish(botAI);
                 return true;

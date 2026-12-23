@@ -41,6 +41,8 @@ public:
         creators["profession supplies"] = &TriggerContext::profession_supplies;
         creators["profession craft"] = &TriggerContext::profession_craft;
         creators["profession auction"] = &TriggerContext::profession_auction;
+        creators["profession gear"] = &TriggerContext::profession_gear;
+        creators["profession buy"] = &TriggerContext::profession_buy;
         creators["return"] = &TriggerContext::_return;
         creators["sit"] = &TriggerContext::sit;
         creators["return to stay position"] = &TriggerContext::return_to_stay_position;
@@ -488,6 +490,14 @@ private:
     static Trigger* profession_auction(PlayerbotAI* botAI)
     {
         return new ProfessionPhaseTrigger(botAI, "profession auction", ProfessionPhase::Auction);
+    }
+    static Trigger* profession_gear(PlayerbotAI* botAI)
+    {
+        return new ProfessionPhaseTrigger(botAI, "profession gear", ProfessionPhase::ShopGear);
+    }
+    static Trigger* profession_buy(PlayerbotAI* botAI)
+    {
+        return new ProfessionPhaseTrigger(botAI, "profession buy", ProfessionPhase::Buy);
     }
     static Trigger* rpg_trade_useful(PlayerbotAI* botAI) { return new RpgTradeUsefulTrigger(botAI); }
     static Trigger* rpg_duel(PlayerbotAI* botAI) { return new RpgDuelTrigger(botAI); }

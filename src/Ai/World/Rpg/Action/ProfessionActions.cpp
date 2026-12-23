@@ -11,6 +11,7 @@
 #include "AuctionHouseMgr.h"
 #include "Bag.h"
 #include "BudgetValues.h"
+#include "CharacterCache.h"
 #include "Containers.h"
 #include "Event.h"
 #include "GameObject.h"
@@ -23,11 +24,13 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotWorldThreadProcessor.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
 #include "SpellHistory.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -98,6 +101,92 @@ bool CanCollectAuctionMail(Mail const* mail, time_t now)
     return mail && mail->messageType == MAIL_AUCTION && mail->state != MAIL_STATE_DELETED && !mail->COD &&
            mail->deliver_time <= now && mail->expire_time > now;
 }
+
+class ProfessionBuyOperation : public PlayerbotOperation
+{
+public:
+    ProfessionBuyOperation(ObjectGuid buyer, ObjectGuid auctioneer, uint64 generation)
+        : _buyer(buyer), _auctioneer(auctioneer), _generation(generation)
+    {
+    }
+
+    std::string GetName() const override { return "Profession auction buyout"; }
+    ObjectGuid GetBotGuid() const override { return _buyer; }
+
+    bool Execute() override
+    {
+        Player* bot = ObjectAccessor::FindPlayer(_buyer);
+        PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+        if (!botAI || botAI->rpgInfo.GetStatus() != RPG_DO_PROFESSIONS)
+            return false;
+        ProfessionWork& work = botAI->rpgInfo.Profession;
+        if (work.Generation != _generation || work.Phase != ProfessionPhase::Buy)
+            return false;
+        work.Waiting = false;
+        if (!ProfessionMgr::CanRun(botAI) || bot->IsBeingTeleported() || bot->IsInFlight() || bot->GetLootGUID() ||
+            bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || bot->IsNonMeleeSpellCast(false) ||
+            botAI->rpgInfo.HasStatusPersisted(ProfessionMgr::MAX_RUN_DURATION) ||
+            (work.ShoppingForGear ? !sPlayerbotAIConfig.ProfessionBuyGear
+                                  : !sPlayerbotAIConfig.ProfessionBuyMaterials) ||
+            ProfessionMgr::HasOutstandingAuctionItems(bot))
+            return false;
+        Creature* auctioneer = bot->GetNPCIfCanInteractWith(_auctioneer, UNIT_NPC_FLAG_AUCTIONEER);
+        if (!auctioneer || work.AuctionOrders.empty())
+            return false;
+        AuctionHouseEntry const* entry =
+            AuctionHouseMgr::GetAuctionHouseEntryFromFactionTemplate(auctioneer->GetFaction());
+        AuctionHouseObject* house = sAuctionMgr->GetAuctionsMap(auctioneer->GetFaction());
+        if (!entry || !house)
+            return false;
+        uint32 const budget = ProfessionMgr::GetAuctionBudget(botAI);
+        uint32 total = 0;
+        std::vector<Item*> items;
+        items.reserve(work.AuctionOrders.size());
+        time_t const now = GameTime::GetGameTime().count();
+        for (ProfessionAuctionOffer const& offer : work.AuctionOrders)
+        {
+            AuctionEntry const* auction = house->GetAuction(offer.AuctionId);
+            if (offer.HouseId != entry->houseId || !auction || auction->item_guid != offer.Item ||
+                auction->item_template != offer.ItemId || auction->itemCount != offer.Count ||
+                auction->buyout != offer.Buyout || auction->bid >= offer.Buyout || auction->startbid > offer.Buyout ||
+                auction->expire_time <= now || auction->owner == _buyer ||
+                sCharacterCache->GetCharacterAccountIdByGuid(auction->owner) == bot->GetSession()->GetAccountId() ||
+                offer.Buyout > budget - total)
+                return false;
+            Item* item = sAuctionMgr->GetAItem(offer.Item);
+            if (!item || item->GetCount() != offer.Count ||
+                (work.ShoppingForGear && (item->IsBroken() || !ProfessionMgr::IsGearUpgrade(botAI, offer))))
+                return false;
+            items.push_back(item);
+            total += offer.Buyout;
+        }
+        uint32 limitCategory = 0;
+        if (bot->CanStoreItems(items.data(), static_cast<int>(items.size()), &limitCategory) != EQUIP_ERR_OK)
+            return false;
+
+        for (ProfessionAuctionOffer const& offer : work.AuctionOrders)
+        {
+            // Check the full buyout immediately before the handler so the packet cannot place a bid.
+            AuctionEntry const* auction = house->GetAuction(offer.AuctionId);
+            if (!auction || auction->buyout != offer.Buyout || auction->bid >= offer.Buyout)
+                return false;
+            WorldPacket packet(CMSG_AUCTION_PLACE_BID);
+            packet << _auctioneer << offer.AuctionId << offer.Buyout;
+            bot->GetSession()->HandleAuctionPlaceBid(packet);
+            if (house->GetAuction(offer.AuctionId))
+                return false;
+            work.AuctionBudget -= offer.Buyout;
+            work.PurchasedItems.push_back(offer.Item);
+        }
+        work.PurchaseComplete = true;
+        return true;
+    }
+
+private:
+    ObjectGuid _buyer;
+    ObjectGuid _auctioneer;
+    uint64 _generation;
+};
 }  // namespace
 
 bool ProfessionAction::isUseful()
@@ -266,27 +355,44 @@ bool ProfessionMailAction::FinishMail()
     ProfessionWork& work = botAI->rpgInfo.Profession;
     work.AuctionMail.clear();
     work.MailRequest = ProfessionMailRequest::None;
-    ChangePhase(ProfessionPhase::Plan);
+    if (!work.PurchaseAttempted)
+        ChangePhase(ProfessionPhase::Plan);
+    else if (work.ShoppingForGear)
+        ProfessionMgr::Finish(botAI);
+    else if (work.PurchaseComplete && work.PurchasedItems.empty())
+        ChangePhase(ProfessionPhase::Refine);
+    else
+        ChangePhase(ProfessionPhase::Auction);
     return true;
 }
 
 bool ProfessionMailAction::Execute(Event /*event*/)
 {
     ProfessionWork& work = botAI->rpgInfo.Profession;
-    if (botAI->rpgInfo.HasStatusPersisted(MAX_AUCTION_MAIL_DURATION))
-        return FinishMail();
     time_t const now = GameTime::GetGameTime().count();
     if (!work.MailPrepared)
     {
+        work.MailStarted = getMSTime();
         for (Mail const* mail : bot->GetMails())
         {
-            if (CanCollectAuctionMail(mail, now))
-                work.AuctionMail.push_back(mail->messageID);
+            if (!CanCollectAuctionMail(mail, now))
+                continue;
+            if (work.PurchaseAttempted &&
+                std::none_of(mail->items.begin(), mail->items.end(),
+                             [&](MailItemInfo const& attachment)
+                             {
+                                 auto const item = ObjectGuid::Create<HighGuid::Item>(attachment.item_guid);
+                                 return std::ranges::find(work.PurchasedItems, item) != work.PurchasedItems.end();
+                             }))
+                continue;
+            work.AuctionMail.push_back(mail->messageID);
             if (work.AuctionMail.size() >= MAX_AUCTION_MAIL)
                 break;
         }
         work.MailPrepared = true;
     }
+    if (GetMSTimeDiffToNow(work.MailStarted) > MAX_AUCTION_MAIL_DURATION)
+        return FinishMail();
     if (work.AuctionMail.empty())
         return FinishMail();
 
@@ -310,7 +416,13 @@ bool ProfessionMailAction::Execute(Event /*event*/)
                       std::none_of(mail->items.begin(), mail->items.end(),
                                    [&](MailItemInfo const& item) { return item.item_guid == work.MailItem; });
         if (completed)
+        {
             work.Attempts = 0;
+            if (work.MailRequest == ProfessionMailRequest::Item &&
+                std::erase(work.PurchasedItems, ObjectGuid::Create<HighGuid::Item>(work.MailItem)) &&
+                work.ShoppingForGear)
+                botAI->DoSpecificAction("equip upgrades packet action", Event(), true);
+        }
         else if (++work.Attempts >= MAX_PROFESSION_FAILURES)
             return nextMail();
         work.MailRequest = ProfessionMailRequest::None;
@@ -384,6 +496,7 @@ bool ProfessionPlanAction::Execute(Event /*event*/)
         return true;
     }
     ProfessionWork& work = botAI->rpgInfo.Profession;
+    uint32 const cursor = work.RecipeCursor;
     if (ProfessionMgr::Instance().BuildPlan(botAI))
         return true;
 
@@ -423,6 +536,14 @@ bool ProfessionPlanAction::Execute(Event /*event*/)
                 for (uint32 slot = 0; slot < bag->GetBagSize(); ++slot)
                     if (tryItem(bag->GetItemByPos(slot)))
                         return true;
+    }
+    if (sPlayerbotAIConfig.ProfessionBuyMaterials)
+    {
+        uint32 const nextCursor = work.RecipeCursor;
+        work.RecipeCursor = cursor;
+        if (ProfessionMgr::Instance().BuildPlan(botAI, true))
+            return true;
+        work.RecipeCursor = nextCursor;
     }
     ChangePhase(ProfessionPhase::Auction);
     return true;
@@ -595,7 +716,7 @@ bool ProfessionAuctionAction::Execute(Event /*event*/)
     }
     if (ProfessionMgr::Instance().GetActiveAuctionCount(bot->GetGUID()) >= sPlayerbotAIConfig.ProfessionMaxAuctions)
     {
-        ProfessionMgr::Finish(botAI);
+        ChangePhase(ProfessionPhase::ShopGear);
         return true;
     }
     if (!work.AuctionsPrepared)
@@ -610,7 +731,7 @@ bool ProfessionAuctionAction::Execute(Event /*event*/)
     }
     if (work.AuctionItems.empty())
     {
-        ProfessionMgr::Finish(botAI);
+        ChangePhase(ProfessionPhase::ShopGear);
         return true;
     }
 
@@ -668,5 +789,77 @@ bool ProfessionAuctionAction::Execute(Event /*event*/)
     // This opcode is PROCESS_THREADUNSAFE: normal session dispatch runs it on the world thread.
     bot->GetSession()->QueuePacket(packet);
     WaitForResult();
+    return true;
+}
+
+bool ProfessionGearAction::Execute(Event /*event*/)
+{
+    if (sPlayerbotAIConfig.ProfessionBuyGear && !ProfessionMgr::HasOutstandingAuctionItems(bot))
+    {
+        ProfessionMgr& manager = ProfessionMgr::Instance();
+        auto const auctioneer = manager.FindAuctioneer(bot);
+        AuctionHouseEntry const* house =
+            auctioneer ? AuctionHouseMgr::GetAuctionHouseEntryFromFactionTemplate(auctioneer->Faction) : nullptr;
+        if (house)
+        {
+            auto const offer = manager.FindGearAuction(botAI, house);
+            if (offer && manager.FindMailbox(bot))
+            {
+                ProfessionWork& work = botAI->rpgInfo.Profession;
+                ChangePhase(ProfessionPhase::Buy);
+                work.Destination = auctioneer;
+                work.AuctionOrders = {*offer};
+                work.ShoppingForGear = true;
+                work.PurchaseAttempted = false;
+                work.PurchaseComplete = false;
+                return true;
+            }
+        }
+    }
+    ProfessionMgr::Finish(botAI);
+    return true;
+}
+
+bool ProfessionBuyAction::Execute(Event /*event*/)
+{
+    ProfessionWork& work = botAI->rpgInfo.Profession;
+    auto finish = [&]()
+    {
+        work.AuctionOrders.clear();
+        if (work.PurchasedItems.empty())
+        {
+            if (work.ShoppingForGear)
+                ProfessionMgr::Finish(botAI);
+            else
+                ChangePhase(ProfessionPhase::Auction);
+        }
+        else
+        {
+            work.MailPrepared = false;
+            ChangePhase(ProfessionPhase::Mail);
+        }
+        return true;
+    };
+    if (work.PurchaseAttempted)
+        return finish();
+    if (!work.Destination || work.Destination->Position.GetMapId() != bot->GetMapId())
+        return finish();
+    bool arrived;
+    bool const result = Travel(arrived);
+    if (!arrived)
+        return result;
+    Creature* auctioneer = GetDestinationCreature();
+    if (!auctioneer || !bot->GetNPCIfCanInteractWith(auctioneer->GetGUID(), UNIT_NPC_FLAG_AUCTIONEER))
+    {
+        if (++work.Attempts >= MAX_PROFESSION_FAILURES)
+            return finish();
+        botAI->SetNextCheckDelay(sPlayerbotAIConfig.RepeatDelay);
+        return true;
+    }
+    auto operation = std::make_unique<ProfessionBuyOperation>(bot->GetGUID(), auctioneer->GetGUID(), work.Generation);
+    if (!PlayerbotWorldThreadProcessor::instance().QueueOperation(std::move(operation)))
+        return finish();
+    work.PurchaseAttempted = true;
+    work.Waiting = true;
     return true;
 }

@@ -14,9 +14,11 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "Common.h"
 #include "ObjectGuid.h"
 #include "TravelMgr.h"
 
@@ -37,6 +39,8 @@ enum class ProfessionPhase : uint8
     Supplies,
     Craft,
     Auction,
+    ShopGear,
+    Buy,
     Done
 };
 
@@ -61,6 +65,20 @@ struct AuctionSaleOpportunity
     bool Attempted = false;
 };
 
+struct ProfessionAuctionOffer
+{
+    ObjectGuid Owner;
+    ObjectGuid Item;
+    uint32 AuctionId = 0;
+    uint32 HouseId = 0;
+    uint32 ItemId = 0;
+    uint32 Count = 0;
+    uint32 Buyout = 0;
+    int32 RandomProperty = 0;
+    uint32 SellerAccount = 0;
+    time_t ExpiresAt = 0;
+};
+
 enum class ProfessionMailRequest : uint8
 {
     None,
@@ -80,6 +98,8 @@ struct ProfessionWork
     std::vector<ObjectGuid> AuctionItems;
     std::vector<uint32> AuctionMail;
     std::unordered_map<ObjectGuid, AuctionSaleOpportunity> AuctionSales;
+    std::vector<ProfessionAuctionOffer> AuctionOrders;
+    std::vector<ObjectGuid> PurchasedItems;
     std::optional<ProfessionDestination> Destination;
     ObjectGuid PendingItem;
     uint32 PendingInput = 0;
@@ -88,6 +108,9 @@ struct ProfessionWork
     uint32 Attempts = 0;
     uint32 Conversions = 0;
     uint32 RecipeCursor = 0;
+    uint32 GearCursor = 0;
+    uint32 AuctionBudget = 0;
+    uint32 MailStarted = 0;
     uint32 MailItem = 0;
     ProfessionMailRequest MailRequest = ProfessionMailRequest::None;
     uint64 Generation = 0;
@@ -97,6 +120,9 @@ struct ProfessionWork
     bool AuctionsPrepared = false;
     bool AuctionItemChecked = false;
     bool MailPrepared = false;
+    bool ShoppingForGear = false;
+    bool PurchaseAttempted = false;
+    bool PurchaseComplete = false;
 };
 
 struct ProfessionRecipe
@@ -114,6 +140,7 @@ struct ProfessionRecipe
 class ProfessionMgr
 {
 public:
+    static constexpr uint32 MAX_RUN_DURATION = 15 * MINUTE * IN_MILLISECONDS;
     static ProfessionMgr& Instance()
     {
         static ProfessionMgr instance;
@@ -124,7 +151,7 @@ public:
     ProfessionRecipe const* GetRecipe(uint32 spellId) const;
     bool CanStart(PlayerbotAI* botAI) const;
     void Start(PlayerbotAI* botAI) const;
-    bool BuildPlan(PlayerbotAI* botAI) const;
+    bool BuildPlan(PlayerbotAI* botAI, bool allowAuction = false) const;
     static void Finish(PlayerbotAI* botAI);
     static bool IsReserved(PlayerbotAI* botAI, uint32 itemId);
     static bool CanRun(PlayerbotAI* botAI);
@@ -142,6 +169,10 @@ public:
                                         uint32 buyout);
     uint32 GetAuctionUnitPrice(ItemTemplate const* item, AuctionHouseEntry const* house,
                                int32 randomProperty = 0) const;
+    static uint32 GetAuctionBudget(PlayerbotAI* botAI);
+    static bool HasOutstandingAuctionItems(Player const* bot);
+    static bool IsGearUpgrade(PlayerbotAI* botAI, ProfessionAuctionOffer const& offer);
+    std::optional<ProfessionAuctionOffer> FindGearAuction(PlayerbotAI* botAI, AuctionHouseEntry const* house) const;
 
     std::optional<ProfessionDestination> FindVendor(Player* bot, uint32 itemId = 0) const;
     std::optional<ProfessionDestination> FindAuctioneer(Player* bot) const;
@@ -150,6 +181,8 @@ public:
 
 private:
     static constexpr std::size_t AUCTION_PRICE_SAMPLES = 8;
+    void IndexAuction(AuctionEntry const& auction, Item const* item);
+    std::vector<ProfessionAuctionOffer> GetReagentAuctions(uint32 houseId, uint32 itemId) const;
 
     struct AuctionStock
     {
@@ -174,6 +207,7 @@ private:
                                                      std::vector<ProfessionDestination> const& candidates) const;
     std::unordered_map<uint32, ProfessionRecipe> _recipes;
     std::unordered_map<uint32, std::vector<uint32>> _recipesByOutput;
+    std::unordered_set<uint32> _reagentItems;
     std::unordered_map<uint32, std::vector<uint32>> _vendorsByItem;
     DestinationIndex _creaturesByEntry;
     DestinationIndex _vendorsByMap;
@@ -185,6 +219,9 @@ private:
     std::unordered_map<uint32, int32> _auctionProperties;
     std::unordered_map<uint32, std::unordered_map<uint64, AuctionPriceHistory>> _auctionPrices;
     std::deque<std::pair<uint32, uint64>> _auctionPriceOrder;
+    std::unordered_map<uint32, std::map<uint32, ProfessionAuctionOffer>> _gearAuctions;
+    std::unordered_map<uint32, std::unordered_map<uint32, std::map<std::pair<uint32, uint32>, ProfessionAuctionOffer>>>
+        _reagentAuctions;
 };
 
 #endif

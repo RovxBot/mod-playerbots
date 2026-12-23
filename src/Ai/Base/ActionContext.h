@@ -85,6 +85,8 @@ public:
         creators["profession supplies"] = &ActionContext::profession_supplies;
         creators["profession craft"] = &ActionContext::profession_craft;
         creators["profession auction"] = &ActionContext::profession_auction;
+        creators["profession gear"] = &ActionContext::profession_gear;
+        creators["profession buy"] = &ActionContext::profession_buy;
         creators["mark rti"] = &ActionContext::mark_rti;
         creators["set return position"] = &ActionContext::set_return_position;
         creators["rpg"] = &ActionContext::rpg;
@@ -494,6 +496,8 @@ private:
     static Action* profession_supplies(PlayerbotAI* botAI) { return new ProfessionSupplyAction(botAI); }
     static Action* profession_craft(PlayerbotAI* botAI) { return new ProfessionCraftAction(botAI); }
     static Action* profession_auction(PlayerbotAI* botAI) { return new ProfessionAuctionAction(botAI); }
+    static Action* profession_gear(PlayerbotAI* botAI) { return new ProfessionGearAction(botAI); }
+    static Action* profession_buy(PlayerbotAI* botAI) { return new ProfessionBuyAction(botAI); }
     static Action* rpg_trade_useful(PlayerbotAI* botAI) { return new RpgTradeUsefulAction(botAI); }
     static Action* rpg_duel(PlayerbotAI* botAI) { return new RpgDuelAction(botAI); }
     static Action* rpg_mount_anim(PlayerbotAI* botAI) { return new RpgMountAnimAction(botAI); }

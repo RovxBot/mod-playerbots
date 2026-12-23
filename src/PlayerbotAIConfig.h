@@ -405,6 +405,8 @@ public:
     uint32 ProfessionLoopInterval;
     uint32 ProfessionLoopBatchSize;
     uint32 ProfessionMaxAuctions;
+    bool ProfessionBuyMaterials;
+    bool ProfessionBuyGear;
     float ProfessionAuctionPriceMultiplier;
     float RpgTargetSearchDistance;
     bool CollectDetailedQuestStats;

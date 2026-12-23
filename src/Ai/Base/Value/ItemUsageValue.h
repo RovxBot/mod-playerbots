@@ -49,7 +49,7 @@ public:
     ItemUsage Calculate() override;
 
 protected:
-    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0);
+    ItemUsage QueryItemUsageForEquip(ItemTemplate const* proto, int32 randomPropertyId = 0, bool replaceBroken = true);
     ItemUsage QueryItemUsageForAmmo(ItemTemplate const* proto);
     ItemUsage QueryItemUsageForQuiver(ItemTemplate const* proto);
     ItemUsage QueryItemUsageForToken(ItemTemplate const* proto);
@@ -89,6 +89,7 @@ public:
     }
 
     ItemUsage Calculate() override;
+    bool IsUpgradeForPurchase(ItemTemplate const* proto, int32 randomPropertyId);
 };
 
 #endif

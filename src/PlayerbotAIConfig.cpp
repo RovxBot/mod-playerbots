@@ -767,6 +767,8 @@ bool PlayerbotAIConfig::Initialize()
     EnableNewRpgStrategy = sConfigMgr->GetOption<bool>("Playerbots.EnableNewRpgStrategy", true);
     EnableProfessionLoop = sConfigMgr->GetOption<bool>("Playerbots.EnableProfessionLoop", true);
     ProfessionMaxAuctions = std::clamp(sConfigMgr->GetOption<uint32>("Playerbots.ProfessionMaxAuctions", 12), 1u, 100u);
+    ProfessionBuyMaterials = sConfigMgr->GetOption<bool>("Playerbots.ProfessionBuyMaterials", true);
+    ProfessionBuyGear = sConfigMgr->GetOption<bool>("Playerbots.ProfessionBuyGear", true);
     ProfessionLoopInterval =
         std::clamp(sConfigMgr->GetOption<uint32>("Playerbots.ProfessionLoopInterval", 1200), 60u, 86400u);
     ProfessionLoopBatchSize =

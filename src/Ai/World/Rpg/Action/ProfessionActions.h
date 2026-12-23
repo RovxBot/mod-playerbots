@@ -95,4 +95,18 @@ public:
     bool Execute(Event event) override;
 };
 
+class ProfessionGearAction : public ProfessionAction
+{
+public:
+    ProfessionGearAction(PlayerbotAI* botAI) : ProfessionAction(botAI, "profession gear", ProfessionPhase::ShopGear) {}
+    bool Execute(Event event) override;
+};
+
+class ProfessionBuyAction : public ProfessionAction
+{
+public:
+    ProfessionBuyAction(PlayerbotAI* botAI) : ProfessionAction(botAI, "profession buy", ProfessionPhase::Buy) {}
+    bool Execute(Event event) override;
+};
+
 #endif

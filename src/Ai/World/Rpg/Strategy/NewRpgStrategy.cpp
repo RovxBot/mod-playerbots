@@ -28,6 +28,8 @@ void NewRpgStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("profession craft", {NextAction("profession craft", ACTION_DEFAULT + 1.0f)}));
     triggers.push_back(
         new TriggerNode("profession auction", {NextAction("profession auction", ACTION_DEFAULT + 1.0f)}));
+    triggers.push_back(new TriggerNode("profession gear", {NextAction("profession gear", ACTION_DEFAULT + 1.0f)}));
+    triggers.push_back(new TriggerNode("profession buy", {NextAction("profession buy", ACTION_DEFAULT + 1.0f)}));
     triggers.push_back(
         new TriggerNode(
             "go grind status",
