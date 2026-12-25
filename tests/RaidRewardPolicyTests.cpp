@@ -26,18 +26,36 @@ int main()
     assert(!Prefer(UpgradeGain(90.0f, 100.0f), 1, 0.0f, 0));
     assert(Prefer(10.0f, 1, 10.0f, 2));
 
+    // All active headless bots have the same gate. A client-controlled
+    // character is excluded even when it has AI attached.
+    assert(CanReconcile(true, true, true));
+    assert(!CanReconcile(true, true, false));
+    assert(!CanReconcile(true, false, true));
+    assert(!CanReconcile(false, true, true));
+    assert(AcceptGain(Mode::Award, 0.0f));
+    assert(AcceptGain(Mode::Award, -15.0f));
+    assert(!AcceptGain(Mode::Roll, 0.0f));
+    assert(!AcceptGain(Mode::Roll, -15.0f));
+    assert(!AcceptGain(Mode::Redeem, -15.0f)); // ordinary currency
+    assert(PreferAward(-15.0f, 3, 0.0f, 0));
+    assert(PreferAward(-5.0f, 4, -15.0f, 3));
+    assert(!PreferAward(-20.0f, 2, -15.0f, 3));
+
     // AQ delivery: class/reputation are adapter checks, materials may be farmed after winning.
     std::vector<Cost> aq{{token, 1, false}, {material, 5, true}, {repMaterial, 2, true}};
     assert(HasCosts(aq, owned, Mode::Roll, token, true));
     assert(!HasCosts(aq, owned, Mode::Plan, 0, true));
     assert(!HasCosts(aq, owned, Mode::Redeem, 0, true));
+    assert(!HasCosts(aq, owned, Mode::Award, 0, true));
     counts[token] = 1;
     assert(HasCosts(aq, owned, Mode::Plan, 0, true));
     assert(HasCosts(aq, owned, Mode::Roll, material, true));
     assert(!HasCosts(aq, owned, Mode::Redeem, 0, true));
+    assert(!HasCosts(aq, owned, Mode::Award, 0, true));
     counts[material] = 5;
     counts[repMaterial] = 2;
     assert(HasCosts(aq, owned, Mode::Redeem));
+    assert(HasCosts(aq, owned, Mode::Award));
 
     // T4/5/6, T7/8, heroic T9: one class token, same evaluator for every slot.
     std::vector<Cost> single{{token, 1, false}};
@@ -70,6 +88,7 @@ int main()
     assert(HasCosts(iccBase, owned, Mode::Redeem));
     assert(!HasCosts(iccNormal, owned, Mode::Roll, normalMark));
     assert(!HasCosts(iccHeroic, owned, Mode::Redeem));
+    assert(!HasCosts(iccHeroic, owned, Mode::Award));
     counts[base] = 1;
     assert(HasCosts(iccNormal, owned, Mode::Roll, normalMark));
     assert(!HasCosts(iccHeroic, owned, Mode::Roll, heroicMark));
@@ -84,6 +103,7 @@ int main()
     counts[normal] = counts[heroicMark] = 0;
     counts[heroic] = 1;
     assert(!HasCosts(iccHeroic, owned, Mode::Redeem));
+    assert(!HasCosts(iccHeroic, owned, Mode::Award));
 
     // Repeated/malformed rows must never be charged twice. Missing material stays in inventory.
     assert(!HasCosts({{token, 1, false}, {token, 1, false}}, owned, Mode::Roll, token));

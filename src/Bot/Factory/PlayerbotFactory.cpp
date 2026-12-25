@@ -49,6 +49,7 @@
 #include "SpellMgr.h"
 #include "StatsWeightCalculator.h"
 #include "Trainer.h"
+#include "TierTokenAction.h"
 #include "World.h"
 
 namespace
@@ -2028,6 +2029,8 @@ public:
             return true;
 
         uint32 id = item->GetTemplate()->ItemId;
+        if (PreserveRaidRewardOnReset(bot, id))
+            return true;
         if (CanKeep(id))
         {
             keep.insert(id);
@@ -2570,6 +2573,9 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
 
         Item* oldItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
 
+        if (oldItem && PreserveRaidRewardOnReset(bot, oldItem->GetEntry()))
+            continue;
+
         if (second_chance && oldItem)
         {
             bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
@@ -2799,8 +2805,12 @@ void PlayerbotFactory::InitEquipment(bool incremental, bool second_chance)
             bool isTrinketSlot = (slot == EQUIPMENT_SLOT_TRINKET1 || slot == EQUIPMENT_SLOT_TRINKET2);
             calculator.SetExcludeResilience(isTrinketSlot);
 
-            if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if (Item* oldItem = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            {
+                if (PreserveRaidRewardOnReset(bot, oldItem->GetEntry()))
+                    continue;
                 bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+            }
 
             std::vector<std::pair<uint32, int32>>& ids = items[slot];
             if (ids.empty())
@@ -2986,7 +2996,20 @@ void PlayerbotFactory::InitBags(bool destroyOld)
             continue;
 
         if (old_bag && destroyOld)
+        {
+            bool protectedContents = false;
+            if (Bag* bag = bot->GetBagByPos(slot))
+                for (uint32 index = 0; index < bag->GetBagSize(); ++index)
+                    if (Item* item = bag->GetItemByPos(index))
+                        if (PreserveRaidRewardOnReset(bot, item->GetEntry()))
+                        {
+                            protectedContents = true;
+                            break;
+                        }
+            if (protectedContents)
+                continue;
             bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+        }
 
         if (old_bag)
             continue;
@@ -4196,8 +4219,9 @@ void PlayerbotFactory::DestroyEquippedGear(Player* bot)
     {
         if (slot == EQUIPMENT_SLOT_TABARD || slot == EQUIPMENT_SLOT_BODY)
             continue;
-        if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if (!PreserveRaidRewardOnReset(bot, item->GetEntry()))
+                bot->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
     }
 }
 

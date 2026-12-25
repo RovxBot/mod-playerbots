@@ -24,6 +24,7 @@ struct Cost
 enum class Mode
 {
     Redeem,
+    Award,
     Roll,
     Plan
 };
@@ -46,7 +47,7 @@ bool HasCosts(std::vector<Cost> const& costs, Count owned, Mode mode, std::uint3
         if (mode == Mode::Roll && cost.Entry == offered)
             ++available;
         if (available < cost.Count &&
-            !(mode != Mode::Redeem && allowFarmable && cost.Farmable))
+            !((mode == Mode::Roll || mode == Mode::Plan) && allowFarmable && cost.Farmable))
             return false;
     }
     return !costs.empty();
@@ -81,6 +82,24 @@ bool CommitPreparedExchange(Place place, Pay pay)
         return false;
     pay();
     return true;
+}
+
+// A headless session without an attached AI is not an active playerbot.
+inline bool CanReconcile(bool enabled, bool aiAttached, bool headless)
+{
+    return enabled && aiAttached && headless;
+}
+
+// A new roll needs a positive upgrade; an already owned award can be
+// converted into valid gear even if it is not an immediate upgrade.
+inline bool AcceptGain(Mode mode, float gain)
+{
+    return mode == Mode::Award || gain > 0.0f;
+}
+
+inline bool PreferAward(float gain, std::uint32_t item, float bestGain, std::uint32_t bestItem)
+{
+    return !bestItem || gain > bestGain || (gain == bestGain && item < bestItem);
 }
 
 inline float UpgradeGain(float candidate, float bestOwned)

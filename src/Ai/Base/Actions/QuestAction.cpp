@@ -75,7 +75,7 @@ bool QuestAction::Execute(Event event)
 
 bool QuestAction::CompleteQuest(Player* player, uint32 entry)
 {
-    if (sPlayerbotAIConfig.AutoConvertTierTokens && IsRaidRewardQuest(entry))
+    if (IsRaidRewardBot(player) && IsRaidRewardQuest(entry))
         return false;
     Quest const* pQuest = sObjectMgr->GetQuestTemplate(entry);
 

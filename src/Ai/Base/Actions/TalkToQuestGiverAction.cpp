@@ -18,7 +18,7 @@
 
 bool TalkToQuestGiverAction::ProcessQuest(Quest const* quest, Object* questGiver)
 {
-    if (sPlayerbotAIConfig.AutoConvertTierTokens && IsRaidRewardQuest(quest->GetQuestId()))
+    if (IsRaidRewardBot(bot) && IsRaidRewardQuest(quest->GetQuestId()))
         return questGiver && TryRaidRewardQuest(bot, quest->GetQuestId(), questGiver->GetGUID());
 
     bool isCompleted = false;
@@ -77,7 +77,7 @@ bool TalkToQuestGiverAction::TurnInQuest(Quest const* quest, Object* questGiver,
 {
     uint32 questID = quest->GetQuestId();
 
-    if (sPlayerbotAIConfig.AutoConvertTierTokens && IsRaidRewardQuest(questID))
+    if (IsRaidRewardBot(bot) && IsRaidRewardQuest(questID))
         return questGiver && TryRaidRewardQuest(bot, questID, questGiver->GetGUID());
 
     if (bot->GetQuestRewardStatus(questID))

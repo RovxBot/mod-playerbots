@@ -94,7 +94,7 @@ bool BuyAction::Execute(Event event)
             {
                 uint32 maxPurchases = 1;  // Default to buying once
                 ItemTemplate const* proto = sObjectMgr->GetItemTemplate(tItem->item);
-                if (!proto || (sPlayerbotAIConfig.AutoConvertTierTokens && IsRaidVendorReward(proto->ItemId)))
+                if (!proto || (IsRaidRewardBot(bot) && IsRaidVendorReward(proto->ItemId)))
                     continue;
 
                 if (proto->Class == ITEM_CLASS_CONSUMABLE || proto->Class == ITEM_CLASS_PROJECTILE)

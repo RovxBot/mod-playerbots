@@ -20,7 +20,7 @@ class RaidRewardContract(unittest.TestCase):
         for bypass in ("SetReputation(", "SetMoney(", "SetQuestStatus(", "BuyItemFromVendorSlot("):
             self.assertNotIn(bypass, source)
         self.assertIn("IsHeadless()", source)
-        self.assertIn("!IsSelfBot(bot)", source)
+        self.assertIn("CanReconcile(", source)
         self.assertIn("ReserveOwnedPlans", source)
         self.assertIn("ChainGain", source)
         self.assertIn("Mode::Roll", source)
@@ -65,6 +65,35 @@ class RaidRewardContract(unittest.TestCase):
         self.assertIn("bot->CanCompleteQuest", quest)
         self.assertIn("bot->CanRewardQuest", quest)
         self.assertIn("bot->RewardQuest(quest, reward.CostId, bot, true)", quest)
+
+    def test_all_bot_awards_and_reset_protection(self):
+        source = (ACTIONS / "TierTokenAction.cpp").read_text()
+        gate = source.split("bool IsRaidRewardBot(", 1)[1].split("bool IsConvertibleTierToken", 1)[0]
+        reconcile = source.split("bool ReconcileRaidRewards(", 1)[1].split("bool TryRaidRewardQuest(", 1)[0]
+        for excluded in ("GetGuild", "GetGroup", "IsRandomBot", "IsAltBot", "IsSelfBot",
+                         "GetMaster", "HasGameClientMaster", "RoutineMaintenance"):
+            self.assertNotIn(excluded, gate)
+            self.assertNotIn(excluded, reconcile)
+        self.assertIn("GET_PLAYERBOT_AI(bot)", gate)
+        self.assertIn("IsHeadless()", gate)
+        self.assertIn("HasOwnedAward", reconcile)
+        self.assertIn("Mode::Award", reconcile)
+        self.assertIn("Mode::Redeem", reconcile)
+        self.assertIn("for (Plan const& plan : awardPlans)", reconcile)
+        ai = (ROOT / "src/Bot/PlayerbotAI.cpp").read_text()
+        tick = ai.split("void PlayerbotAI::UpdateTierTokens", 1)[1].split(
+            "void PlayerbotAI::ForEachItemInInventory", 1)[0]
+        self.assertIn("IsRaidRewardBot(bot)", tick)
+        self.assertNotIn("IsSelfBot", tick)
+        factory = (ROOT / "src/Bot/Factory/PlayerbotFactory.cpp").read_text()
+        visitor = factory.split("class DestroyItemsVisitor", 1)[1].split("private:", 1)[0]
+        self.assertIn("PreserveRaidRewardOnReset", visitor)
+        self.assertLess(visitor.index("PreserveRaidRewardOnReset"), visitor.index("bot->DestroyItem"))
+        self.assertIn("PreserveRaidRewardOnReset(bot, oldItem->GetEntry())", factory)
+        script = (ROOT / "src/Script/Playerbots.cpp").read_text()
+        self.assertIn("ScheduleTierTokenConversion(player, item)", script)
+        self.assertIn("ScheduleTierTokenConversionFromPacket(player, packet)", script)
+        self.assertIn("botAI->UpdateAI(diff)", script)
 
 
 if __name__ == "__main__":

@@ -5606,7 +5606,7 @@ void PlayerbotAI::UpdateTierTokens(uint32 elapsed)
     constexpr uint32 RETRY_MS = 30 * IN_MILLISECONDS;
     constexpr uint32 IDLE_MS = 300 * IN_MILLISECONDS;
     _tierTokenDelay = IDLE_MS;
-    if (!bot->GetSession()->IsHeadless() || IsSelfBot(bot))
+    if (!IsRaidRewardBot(bot))
         return;
 
     if (!bot->IsAlive() || bot->IsInCombat() || bot->GetTradeData())

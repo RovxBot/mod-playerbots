@@ -126,7 +126,7 @@ ItemUsage ItemUsageValue::Calculate()
     if (IsReservedRaidRewardItem(bot, itemId))
         return ITEM_USAGE_KEEP;
 
-    if (sPlayerbotAIConfig.AutoConvertTierTokens && IsConvertibleTierToken(itemId))
+    if (IsRaidRewardBot(bot) && IsConvertibleTierToken(itemId))
         return ShouldNeedRaidReward(bot, itemId) ? ITEM_USAGE_QUEST : ITEM_USAGE_NONE;
 
     ItemUsage token = QueryItemUsageForToken(proto);
@@ -333,7 +333,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
 
     bool shouldEquip = false;
     // uint32 statWeight = sRandomItemMgr.GetLiveStatWeight(bot, itemProto->ItemId);
-    bool const scoreSets = sPlayerbotAIConfig.AutoConvertTierTokens && itemProto->Class == ITEM_CLASS_ARMOR;
+    bool const scoreSets = IsRaidRewardBot(bot) && itemProto->Class == ITEM_CLASS_ARMOR;
     StatsWeightCalculator calculator(bot, scoreSets);
     calculator.SetItemSetBonus(scoreSets);
     calculator.SetOverflowPenalty(false);
@@ -424,7 +424,7 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
             // uint32 oldStatWeight = sRandomItemMgr.GetLiveStatWeight(bot, oldItemProto->ItemId);
             if (itemScore || oldScore)
                 shouldEquipInSlot = itemScore > oldScore *
-                    (sPlayerbotAIConfig.AutoConvertTierTokens && IsRaidRewardOutput(itemProto->ItemId) ?
+                    (IsRaidRewardBot(bot) && IsRaidRewardOutput(itemProto->ItemId) ?
                          1.0f : sPlayerbotAIConfig.EquipUpgradeThreshold);
         }
 
