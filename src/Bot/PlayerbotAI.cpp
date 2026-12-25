@@ -5602,7 +5602,7 @@ void PlayerbotAI::UpdateTierTokens(uint32 elapsed)
         return;
     }
 
-    _tierTokenRequested.store(false, std::memory_order_relaxed);
+    _tierTokenRequested.exchange(false, std::memory_order_relaxed);
     constexpr uint32 RETRY_MS = 30 * IN_MILLISECONDS;
     constexpr uint32 IDLE_MS = 300 * IN_MILLISECONDS;
     _tierTokenDelay = IDLE_MS;
@@ -5615,16 +5615,10 @@ void PlayerbotAI::UpdateTierTokens(uint32 elapsed)
         return;
     }
 
-    // A successful exchange invalidates the item. Stop the inventory walk immediately.
-    std::unordered_set<uint32> checked;
-    ForEachItemInInventory([&](Item* item, ItemTemplate const* proto)
-    {
-        if (!IsConvertibleTierToken(proto->ItemId) || !checked.insert(proto->ItemId).second)
-            return false;
-
+    bool pending = false;
+    ReconcileRaidRewards(bot, pending);
+    if (pending)
         _tierTokenDelay = RETRY_MS;
-        return TryConvertTierToken(bot, item);
-    });
 }
 
 void PlayerbotAI::ForEachItemInInventory(std::function<bool(Item* item, ItemTemplate const* proto)> visit) const
@@ -6655,7 +6649,7 @@ uint8 PlayerbotAI::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool sw
                     if (mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM ||
                         mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF)
                     {
-                        bot->AutoUnequipOffhandIfNeed(true);
+                        // Slot discovery must not change inventory during loot evaluation.
                         break;
                     }
                 }

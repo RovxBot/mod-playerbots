@@ -16,6 +16,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionMgr.h"
+#include "TierTokenAction.h"
 
 class SellItemsVisitor : public IterateItemsVisitor
 {
@@ -201,7 +202,8 @@ void SellAction::Sell(Item* item, bool force)
         !bot->HasSpell(proto->Spells[2].SpellId))
         return;
 
-    if (!force && (ItemUsageValue::IsProfessionTool(bot, proto) || ProfessionMgr::IsReserved(botAI, itemId)))
+    if (!force && (ItemUsageValue::IsProfessionTool(bot, proto) || ProfessionMgr::IsReserved(botAI, itemId) ||
+                   IsReservedRaidRewardItem(bot, itemId)))
         return;
 
     uint32 keepRequirement = force ? 0 : GetQuestItemRequirement(itemId);

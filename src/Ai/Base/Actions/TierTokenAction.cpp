@@ -7,12 +7,13 @@
 #include "TierTokenAction.h"
 
 #include <algorithm>
-#include <limits>
-#include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
+#include "Bag.h"
+#include "Creature.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "ItemTemplate.h"
@@ -21,237 +22,677 @@
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
+#include "QuestDef.h"
+#include "RaidRewardPolicy.h"
 #include "RandomItemMgr.h"
+#include "ReputationMgr.h"
 #include "StatsWeightCalculator.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
 namespace
 {
-struct TierReward
+using Playerbots::RaidRewards::Budget;
+using Playerbots::RaidRewards::Cost;
+using Playerbots::RaidRewards::Mode;
+
+enum class Source
 {
-    uint32 ItemId;
-    uint32 ExtendedCost;
+    Vendor,
+    Quest
 };
 
-// Populated on startup, before map updates begin; readers never modify this cache.
-std::unordered_map<uint32, std::vector<TierReward>> tierTokenRewards;
-std::unordered_set<uint32> tierRequirements;
-
-bool IsTierToken(ItemTemplate const* item)
+struct Reward
 {
-    return item && item->Class == ITEM_CLASS_MISC && item->SubClass == ITEM_SUBCLASS_JUNK &&
-           item->Quality == ITEM_QUALITY_EPIC && item->GetMaxStackSize() == 1;
+    Source Type;
+    uint32 ItemId;
+    uint32 SourceId; // Creature entry or quest ID.
+    uint32 CostId;   // Extended cost or quest reward choice index.
+    std::vector<Cost> Costs;
+};
+
+struct Plan
+{
+    Reward const* Choice = nullptr;
+    float Gain = 0.0f;
+    uint8 Slot = NULL_SLOT;
+};
+
+// Immutable after startup. Index by every required item, not by a raid name.
+std::vector<Reward> rewards;
+std::unordered_map<uint32, std::vector<size_t>> byCost;
+std::unordered_set<uint32> vendorRewards;
+std::unordered_set<uint32> rewardOutputs;
+std::unordered_set<uint32> rewardQuests;
+
+bool Enabled(Player* bot)
+{
+    return bot && sPlayerbotAIConfig.AutoConvertTierTokens && GET_PLAYERBOT_AI(bot) && bot->GetSession() &&
+           bot->GetSession()->IsHeadless() && !IsSelfBot(bot);
 }
 
-bool CanAffordTierReward(Player* bot, uint32 tokenId, TierReward const& reward)
+bool IsGear(ItemTemplate const* proto)
 {
-    ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(reward.ExtendedCost);
-    if (!cost || cost->reqhonorpoints || cost->reqarenapoints || cost->reqpersonalarenarating)
-        return false;
+    return proto && (proto->Class == ITEM_CLASS_ARMOR || proto->Class == ITEM_CLASS_WEAPON) &&
+           proto->InventoryType != INVTYPE_NON_EQUIP;
+}
 
-    bool hasToken = false;
-    for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
+bool IsQuestToken(ItemTemplate const* proto)
+{
+    return proto && !IsGear(proto) && proto->Quality >= ITEM_QUALITY_RARE &&
+           (proto->Bonding == BIND_WHEN_PICKED_UP || proto->Class == ITEM_CLASS_QUEST ||
+            (proto->Class == ITEM_CLASS_MISC && proto->Quality == ITEM_QUALITY_EPIC));
+}
+
+void AddReward(Reward reward)
+{
+    if (reward.Costs.empty())
+        return;
+    for (size_t i = 0; i < reward.Costs.size(); ++i)
     {
-        uint32 const entry = cost->reqitem[i];
-        if (!entry)
-            continue;
-        uint32 const count = cost->reqitemcount[i];
-        if (!count || !bot->HasItemCount(entry, count))
-            return false;
-        // Reject malformed costs where two rows could pass against the same stack.
-        for (uint8 previous = 0; previous < i; ++previous)
-            if (cost->reqitem[previous] == entry)
-                return false;
-
-        if (entry == tokenId)
-        {
-            if (count != 1)
-                return false;
-            hasToken = true;
-            continue;
-        }
-
-        ItemTemplate const* part = sObjectMgr->GetItemTemplate(entry);
-        if (!part || entry == reward.ItemId)
-            return false;
-        if (part->Class == ITEM_CLASS_ARMOR)
-        {
-            // Never choose between two copies with different gems or enchants.
-            if (!part->ItemSet || count != 1 || bot->GetItemCount(entry) != 1)
-                return false;
-            Item* base = bot->GetItemByEntry(entry);
-            if (!base || (base->IsEquipped() && bot->CanUnequipItem(base->GetPos(), false) != EQUIP_ERR_OK))
-                return false;
-        }
+        Cost const& cost = reward.Costs[i];
+        if (!cost.Entry || !cost.Count || cost.Entry == reward.ItemId || !sObjectMgr->GetItemTemplate(cost.Entry))
+            return;
+        for (size_t j = 0; j < i; ++j)
+            if (reward.Costs[j].Entry == cost.Entry)
+                return;
     }
 
-    return hasToken && !bot->HasItemCount(reward.ItemId, 1, true) &&
-           bot->CanTakeMoreSimilarItems(reward.ItemId, 1) == EQUIP_ERR_OK;
+    size_t const index = rewards.size();
+    for (Cost const& cost : reward.Costs)
+        byCost[cost.Entry].push_back(index);
+    rewardOutputs.insert(reward.ItemId);
+    if (reward.Type == Source::Quest)
+        rewardQuests.insert(reward.SourceId);
+    else
+        vendorRewards.insert(reward.ItemId);
+    rewards.push_back(std::move(reward));
 }
 
-TierReward const* SelectTierReward(Player* bot, uint32 tokenId)
+template <class Visit>
+void VisitBags(Player* bot, Visit visit)
 {
-    PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot);
-    if (!botAI)
-        return nullptr;
+    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+        if (Item* item = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            visit(item);
 
-    auto const tokenRewards = tierTokenRewards.find(tokenId);
-    if (tokenRewards == tierTokenRewards.end())
-        return nullptr;
+    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; ++slot)
+        if (Bag* bag = static_cast<Bag*>(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot)))
+            for (uint32 index = 0; index < bag->GetBagSize(); ++index)
+                if (Item* item = bag->GetItemByPos(index))
+                    visit(item);
+}
 
-    float bestScore = std::numeric_limits<float>::lowest();
-    TierReward const* bestReward = nullptr;
-    StatsWeightCalculator calculator(bot, true);
-    calculator.SetItemSetBonus(true);
-    calculator.SetOverflowPenalty(false);
+bool QuestEligible(Player* bot, Quest const* quest)
+{
+    if (!quest || !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false))
+        return false;
+    if (!quest->IsRepeatable() && bot->GetQuestRewardStatus(quest->GetQuestId()))
+        return false;
+    if (quest->GetRewOrReqMoney() < 0 && bot->GetMoney() < uint32(-int64(quest->GetRewOrReqMoney())))
+        return false;
+    if (quest->GetRepObjectiveFaction() &&
+        bot->GetReputationMgr().GetReputation(quest->GetRepObjectiveFaction()) < quest->GetRepObjectiveValue())
+        return false;
 
-    for (TierReward const& candidate : tokenRewards->second)
+    QuestStatus const status = bot->GetQuestStatus(quest->GetQuestId());
+    return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE || bot->CanTakeQuest(quest, false);
+}
+
+bool Eligible(Player* bot, Reward const& reward)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(reward.ItemId);
+    if (!IsGear(proto) || bot->CanUseItem(proto) != EQUIP_ERR_OK ||
+        bot->HasItemCount(reward.ItemId, 1, true))
+        return false;
+    if (proto->Class == ITEM_CLASS_ARMOR && !sRandomItemMgr.CanEquipArmor(proto, bot->getClass(), bot->GetLevel()))
+        return false;
+    if (proto->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(proto, bot->getClass()))
+        return false;
+    if (reward.Type == Source::Quest)
+        return QuestEligible(bot, sObjectMgr->GetQuestTemplate(reward.SourceId));
+    CreatureTemplate const* vendorTemplate = sObjectMgr->GetCreatureTemplate(reward.SourceId);
+    if (!vendorTemplate)
+        return false;
+    FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(vendorTemplate->faction);
+    if (!faction || Unit::GetFactionReactionTo(bot->GetFactionTemplateEntry(), faction) < REP_NEUTRAL)
+        return false;
+    if (proto->BuyPrice && bot->GetMoney() < proto->BuyPrice)
     {
-        ItemTemplate const* reward = sObjectMgr->GetItemTemplate(candidate.ItemId);
-        if (!reward || bot->CanUseItem(reward) != EQUIP_ERR_OK ||
-            !sRandomItemMgr.CanEquipArmor(reward, bot->getClass(), bot->GetLevel()) ||
-            !CanAffordTierReward(bot, tokenId, candidate))
-            continue;
-
-        uint8 const slot = botAI->FindEquipSlot(reward, NULL_SLOT, true);
-        if (slot == NULL_SLOT)
-            continue;
-
-        float const score = calculator.CalculateItem(candidate.ItemId, 0, slot);
-        if (score <= 0.0f)
-            continue;
-
-        // Redemption uses the spec and set score. The equip action applies its own upgrade threshold.
-        if (score > bestScore)
+        VendorItemData const* vendor = sObjectMgr->GetNpcVendorItemList(reward.SourceId);
+        if (!vendor)
+            return false;
+        for (uint32 i = 0; i < vendor->GetItemCount(); ++i)
         {
-            bestScore = score;
-            bestReward = &candidate;
+            VendorItem const* item = vendor->GetItem(i);
+            if (item->item == reward.ItemId && item->ExtendedCost == reward.CostId && !item->IsGoldRequired(proto))
+                return true;
         }
+        return false;
     }
-
-    return bestReward;
-}
-
-bool ConvertTierToken(Player* bot, Item* token)
-{
-    uint32 const tokenId = token->GetEntry();
-    TierReward const* selected = SelectTierReward(bot, tokenId);
-    if (!selected)
-        return false;
-
-    std::unique_ptr<Item> reward(Item::CreateItem(selected->ItemId, 1, bot));
-    if (!reward)
-        return false;
-
-    // Validate the replacement before consuming anything, including when the bags are full.
-    ItemPosCountVec dest;
-    if (bot->CanStoreItem(token->GetBagSlot(), token->GetSlot(), dest, reward.get(), true) != EQUIP_ERR_OK ||
-        dest.size() != 1 || dest.front().pos != token->GetPos() || dest.front().count != 1)
-        return false;
-
-    ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(selected->ExtendedCost);
-    bot->DestroyItem(token->GetBagSlot(), token->GetSlot(), true);
-    for (uint8 requirement = 0; requirement < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++requirement)
-        if (cost->reqitem[requirement] && cost->reqitem[requirement] != tokenId)
-            bot->DestroyItemCount(cost->reqitem[requirement], cost->reqitemcount[requirement], true);
-
-    Item* storedReward = bot->StoreItem(dest, reward.release(), true);
-    bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
-    bot->ItemAddedQuestCheck(selected->ItemId, 1);
-    bot->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_RECEIVE_EPIC_ITEM, selected->ItemId, 1);
-    bot->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM, selected->ItemId, 1);
-    bot->SendNewItem(storedReward, 1, true, false);
-    LOG_DEBUG("playerbots", "Converted tier token {} into reward {} for bot {}", tokenId, selected->ItemId,
-              bot->GetName());
     return true;
+}
+
+bool Affordable(Player* bot, Reward const& reward, Mode mode, uint32 offered, Budget const& used)
+{
+    if (!Playerbots::RaidRewards::HasCosts(
+            reward.Costs, [&](uint32 id)
+            {
+                return Playerbots::RaidRewards::Remaining(used, [bot](uint32 key) { return bot->GetItemCount(key); }, id);
+            }, mode, offered,
+            reward.Type == Source::Quest))
+        return false;
+
+    for (Cost const& cost : reward.Costs)
+    {
+        ItemTemplate const* part = sObjectMgr->GetItemTemplate(cost.Entry);
+        if (!part || cost.Entry == reward.ItemId)
+            return false;
+        if (IsGear(part))
+        {
+            // Avoid any ambiguous destruction of an enchanted copy.
+            if (cost.Count != 1 || bot->GetItemCount(cost.Entry) != 1)
+                return false;
+            Item* base = bot->GetItemByEntry(cost.Entry);
+            if (!base || base->IsInTrade() ||
+                (base->IsEquipped() && bot->CanUnequipItem(base->GetPos(), false) != EQUIP_ERR_OK))
+                return false;
+        }
+    }
+    return true;
+}
+
+// Compare rewards against the equipped item and usable gear already in bags.
+float ScoreGain(Player* bot, Reward const& reward, uint8 slot)
+{
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    StatsWeightCalculator calc(bot, true);
+    calc.SetItemSetBonus(true);
+    calc.SetOverflowPenalty(false);
+    float const score = calc.CalculateItem(reward.ItemId, 0, slot);
+    float baseline = 0.0f;
+    if (Item* equipped = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+        baseline = calc.CalculateItem(equipped->GetEntry(), equipped->GetItemRandomPropertyId(), slot);
+
+    // A bagged upgrade already covers this slot. Do not spend another token on it.
+    VisitBags(bot, [&](Item* item)
+    {
+        ItemTemplate const* owned = item->GetTemplate();
+        if (!IsGear(owned) || bot->CanUseItem(owned) != EQUIP_ERR_OK ||
+            ai->FindEquipSlot(owned, slot, true) != slot)
+            return;
+        if (owned->Class == ITEM_CLASS_ARMOR &&
+            !sRandomItemMgr.CanEquipArmor(owned, bot->getClass(), bot->GetLevel()))
+            return;
+        if (owned->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(owned, bot->getClass()))
+            return;
+        baseline = std::max(baseline, calc.CalculateItem(item->GetEntry(), item->GetItemRandomPropertyId(), slot));
+    });
+
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(reward.ItemId);
+    if (proto->InventoryType == INVTYPE_2HWEAPON && !bot->CanTitanGrip() && slot == EQUIPMENT_SLOT_MAINHAND)
+        if (Item* offhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND))
+            baseline += calc.CalculateItem(offhand->GetEntry(), offhand->GetItemRandomPropertyId(), EQUIPMENT_SLOT_OFFHAND);
+
+    return Playerbots::RaidRewards::UpgradeGain(score, baseline);
+}
+
+// A held upgrade token can make a prerequisite worth obtaining first. Only follow
+// ascending gear exchanges on the same slot; every other cost must already be owned.
+float ChainGain(Player* bot, Reward const& start, uint8 slot, Budget const& used, uint8 remaining = 4)
+{
+    if (!remaining)
+        return 0.0f;
+    auto const next = byCost.find(start.ItemId);
+    if (next == byCost.end())
+        return 0.0f;
+
+    ItemTemplate const* base = sObjectMgr->GetItemTemplate(start.ItemId);
+    float gain = 0.0f;
+    Budget consumed = used;
+    for (Cost const& cost : start.Costs)
+        consumed[cost.Entry] += cost.Count;
+
+    for (size_t index : next->second)
+    {
+        Reward const& upgrade = rewards[index];
+        ItemTemplate const* output = sObjectMgr->GetItemTemplate(upgrade.ItemId);
+        if (!output || upgrade.Type != Source::Vendor || output->ItemLevel <= base->ItemLevel ||
+            !Eligible(bot, upgrade) || GET_PLAYERBOT_AI(bot)->FindEquipSlot(output, slot, true) != slot)
+            continue;
+        if (!Playerbots::RaidRewards::HasCosts(upgrade.Costs, [&](uint32 id)
+            {
+                if (id == start.ItemId)
+                    return 1u;
+                return Playerbots::RaidRewards::Remaining(consumed,
+                    [bot](uint32 key) { return bot->GetItemCount(key); }, id);
+            }, Mode::Redeem))
+            continue;
+        gain = std::max(gain, ScoreGain(bot, upgrade, slot));
+        gain = std::max(gain, ChainGain(bot, upgrade, slot, consumed, remaining - 1));
+    }
+    return gain;
+}
+
+// Use the same spec/slot calculation for an offered token and an owned token.
+Plan Evaluate(Player* bot, Reward const& reward, Mode mode, uint32 offered, uint32 excludedSlots,
+              Budget const& used)
+{
+    if (!Eligible(bot, reward) || !Affordable(bot, reward, mode, offered, used))
+        return {};
+
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(reward.ItemId);
+    uint8 const first = GET_PLAYERBOT_AI(bot)->FindEquipSlot(proto, NULL_SLOT, true);
+    if (first == NULL_SLOT || first >= EQUIPMENT_SLOT_END)
+        return {};
+
+    Plan best;
+    for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (GET_PLAYERBOT_AI(bot)->FindEquipSlot(proto, slot, true) != slot ||
+            (excludedSlots & (uint32(1) << slot)) ||
+            (slot == EQUIPMENT_SLOT_OFFHAND && bot->IsTwoHandUsed()))
+            continue;
+
+        float const gain = std::max(ScoreGain(bot, reward, slot), ChainGain(bot, reward, slot, used));
+        if (gain > best.Gain)
+            best = {&reward, gain, slot};
+    }
+    return best;
+}
+
+Plan Select(Player* bot, std::vector<size_t> const& indices, Mode mode, uint32 offered = 0,
+            uint32 excludedSlots = 0, Budget const& used = {})
+{
+    Plan best;
+    for (size_t index : indices)
+    {
+        Plan const candidate = Evaluate(bot, rewards[index], mode, offered, excludedSlots, used);
+        if (candidate.Choice && Playerbots::RaidRewards::Prefer(candidate.Gain, candidate.Choice->ItemId,
+                best.Gain, best.Choice ? best.Choice->ItemId : 0))
+            best = candidate;
+    }
+    return best;
+}
+
+std::vector<size_t> OwnedCandidates(Player* bot)
+{
+    std::unordered_set<size_t> seen;
+    std::vector<size_t> result;
+    VisitBags(bot, [&](Item* item)
+    {
+        auto const found = byCost.find(item->GetEntry());
+        if (found == byCost.end() || IsGear(item->GetTemplate()))
+            return;
+        for (size_t index : found->second)
+            if (seen.insert(index).second)
+                result.push_back(index);
+    });
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+uint32 ReserveOwnedPlans(Player* bot, Budget& used)
+{
+    std::vector<Plan> choices;
+    for (size_t index : OwnedCandidates(bot))
+    {
+        Reward const& reward = rewards[index];
+        bool hasAward = false;
+        for (Cost const& cost : reward.Costs)
+            if (cost.Count == 1 && IsQuestToken(sObjectMgr->GetItemTemplate(cost.Entry)) &&
+                bot->HasItemCount(cost.Entry, 1))
+                hasAward = true;
+        if (!hasAward)
+            continue;
+        Plan const plan = Evaluate(bot, reward, Mode::Redeem, 0, 0, used);
+        if (plan.Choice && plan.Gain > 0.0f)
+            choices.push_back(plan);
+    }
+    std::stable_sort(choices.begin(), choices.end(), [](Plan const& a, Plan const& b)
+    {
+        return a.Gain != b.Gain ? a.Gain > b.Gain : a.Choice->ItemId < b.Choice->ItemId;
+    });
+
+    uint32 slots = 0;
+    std::unordered_set<uint32> quests;
+    for (Plan const& plan : choices)
+    {
+        Reward const& reward = *plan.Choice;
+        uint32 const bit = uint32(1) << plan.Slot;
+        if ((slots & bit) || (reward.Type == Source::Quest && quests.count(reward.SourceId)))
+            continue;
+        if (!Playerbots::RaidRewards::Reserve(reward.Costs,
+                [bot](uint32 id) { return bot->GetItemCount(id); }, used))
+            continue;
+        slots |= bit;
+        if (reward.Type == Source::Quest)
+            quests.insert(reward.SourceId);
+    }
+    return slots;
+}
+
+bool IsSafeToExchange(Player* bot)
+{
+    return Enabled(bot) && bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported() &&
+           !bot->IsInCombat() && !bot->GetTradeData() && !bot->GetSession()->IsLoggingOut();
+}
+
+bool TryVendor(Player* bot, Reward const& reward, Creature* npc)
+{
+    if (!npc)
+        return false;
+    VendorItemData const* list = npc->GetVendorItems();
+    if (!list)
+        return false;
+
+    for (uint32 slot = 0; slot < list->GetItemCount(); ++slot)
+    {
+        VendorItem const* item = list->GetItem(slot);
+        if (item->item != reward.ItemId || item->ExtendedCost != reward.CostId)
+            continue;
+        uint32 const previous = bot->GetItemCount(reward.ItemId);
+        // The real vendor enforces money, stock, conditions, costs and item placement.
+        bot->BuyItemFromVendorSlot(npc->GetGUID(), slot, reward.ItemId, 1, NULL_BAG, NULL_SLOT);
+        return bot->GetItemCount(reward.ItemId) > previous;
+    }
+    return false;
+}
+
+bool TryQuest(Player* bot, Reward const& reward, Creature* npc)
+{
+    Quest const* quest = sObjectMgr->GetQuestTemplate(reward.SourceId);
+    if (!npc || !quest || !QuestEligible(bot, quest))
+        return false;
+    uint32 const id = quest->GetQuestId();
+    QuestStatus status = bot->GetQuestStatus(id);
+    if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_REWARDED)
+    {
+        if (!npc->hasQuest(id) || !bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
+            return false;
+
+        WorldPacket accept(CMSG_QUESTGIVER_ACCEPT_QUEST);
+        accept << npc->GetGUID() << id << uint32(0);
+        accept.rpos(0);
+        bot->GetSession()->HandleQuestgiverAcceptQuestOpcode(accept);
+        status = bot->GetQuestStatus(id);
+    }
+
+    if (status == QUEST_STATUS_INCOMPLETE && bot->CanCompleteQuest(id))
+        bot->CompleteQuest(id);
+
+    if (!Affordable(bot, reward, Mode::Redeem, 0, {}) ||
+        !npc->hasInvolvedQuest(id) || !bot->CanRewardQuest(quest, reward.CostId, false))
+        return false;
+
+    uint32 const previous = bot->GetItemCount(reward.ItemId);
+    bot->RewardQuest(quest, reward.CostId, npc, true);
+    return bot->GetItemCount(reward.ItemId) > previous;
 }
 }  // namespace
 
 bool IsConvertibleTierToken(uint32 entry)
 {
-    return tierTokenRewards.find(entry) != tierTokenRewards.end();
+    return byCost.find(entry) != byCost.end() && !IsGear(sObjectMgr->GetItemTemplate(entry));
 }
 
-bool TryConvertTierToken(Player* bot, Item* token)
+bool IsRaidRewardQuest(uint32 quest)
 {
-    PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
-    if (!botAI || !sPlayerbotAIConfig.AutoConvertTierTokens || !bot->GetSession() ||
-        !bot->GetSession()->IsHeadless() || IsSelfBot(bot) || !token || token->GetOwner() != bot ||
-        !Player::IsInventoryPos(token->GetBagSlot(), token->GetSlot()) || token->GetCount() != 1 ||
-        bot->GetItemByPos(token->GetBagSlot(), token->GetSlot()) != token || !bot->IsAlive() || !bot->IsInWorld() ||
-        bot->IsBeingTeleported() || bot->IsInCombat() || bot->GetTradeData() || !ConvertTierToken(bot, token))
+    return rewardQuests.count(quest) != 0;
+}
+
+bool IsRaidVendorReward(uint32 entry)
+{
+    return vendorRewards.count(entry) != 0;
+}
+
+bool IsRaidRewardOutput(uint32 entry)
+{
+    return rewardOutputs.count(entry) != 0;
+}
+
+bool ShouldNeedRaidReward(Player* bot, uint32 offered)
+{
+    auto const found = byCost.find(offered);
+    if (!Enabled(bot) || found == byCost.end())
+        return false;
+    ItemTemplate const* token = sObjectMgr->GetItemTemplate(offered);
+    if (!token || IsGear(token) ||
+        ((token->AllowableClass & CLASSMASK_ALL_PLAYABLE) && !(token->AllowableClass & bot->getClassMask())))
         return false;
 
-    botAI->DoSpecificAction("equip upgrades packet action", Event(), true);
+    // A currency/material can require a stack. Never roll for more after its current cost is covered.
+    std::vector<size_t> candidates;
+    for (size_t index : found->second)
+        for (Cost const& cost : rewards[index].Costs)
+            if (cost.Entry == offered && bot->GetItemCount(offered, true) < cost.Count)
+                candidates.push_back(index);
+    if (candidates.empty())
+        return false;
+
+    Budget used;
+    uint32 const slots = ReserveOwnedPlans(bot, used);
+    Plan const plan = Select(bot, candidates, Mode::Roll, offered, slots, used);
+    if (!plan.Choice)
+        return false;
+    // Ordinary quest materials are useful only after the bot has the primary token.
+    if (plan.Choice->Type == Source::Quest && !IsQuestToken(token))
+        for (Cost const& cost : plan.Choice->Costs)
+            if (IsQuestToken(sObjectMgr->GetItemTemplate(cost.Entry)) && !bot->HasItemCount(cost.Entry, cost.Count))
+                return false;
     return true;
+}
+
+bool IsReservedRaidRewardItem(Player* bot, uint32 entry)
+{
+    auto const found = byCost.find(entry);
+    if (!Enabled(bot) || found == byCost.end() || !bot->HasItemCount(entry, 1))
+        return false;
+
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+    for (size_t index : found->second)
+    {
+        Reward const& reward = rewards[index];
+        ItemTemplate const* output = sObjectMgr->GetItemTemplate(reward.ItemId);
+        if (!output || !(output->AllowableClass & bot->getClassMask()) ||
+            !(output->AllowableRace & bot->getRaceMask()) || bot->HasItemCount(reward.ItemId, 1, true))
+            continue;
+        if (reward.Type == Source::Quest)
+        {
+            Quest const* quest = sObjectMgr->GetQuestTemplate(reward.SourceId);
+            if (!quest || !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
+                (!quest->IsRepeatable() && bot->GetQuestRewardStatus(reward.SourceId)))
+                continue;
+            if (!IsQuestToken(proto))
+            {
+                bool hasToken = false;
+                for (Cost const& cost : reward.Costs)
+                    if (IsQuestToken(sObjectMgr->GetItemTemplate(cost.Entry)) && bot->HasItemCount(cost.Entry, 1))
+                        hasToken = true;
+                if (!hasToken)
+                    continue;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+bool ReconcileRaidRewards(Player* bot, bool& pending)
+{
+    if (!IsSafeToExchange(bot))
+        return false;
+
+    std::vector<size_t> const owned = OwnedCandidates(bot);
+    if (owned.empty())
+        return false;
+
+    Plan plan = Select(bot, owned, Mode::Redeem);
+    if (!plan.Choice)
+        plan = Select(bot, owned, Mode::Plan);
+    pending = plan.Choice != nullptr;
+    if (!pending)
+    {
+        for (size_t index : owned)
+            for (Cost const& cost : rewards[index].Costs)
+                if (IsQuestToken(sObjectMgr->GetItemTemplate(cost.Entry)) && bot->HasItemCount(cost.Entry, 1))
+                    pending = true;
+        return false;
+    }
+
+    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+    GuidVector const npcs = ai->GetAiObjectContext()->GetValue<GuidVector>("nearest npcs")->Get();
+    for (ObjectGuid const& guid : npcs)
+    {
+        Reward const& reward = *plan.Choice;
+        Creature* npc = bot->GetNPCIfCanInteractWith(
+            guid, reward.Type == Source::Vendor ? UNIT_NPC_FLAG_VENDOR : UNIT_NPC_FLAG_QUESTGIVER);
+        if (reward.Type == Source::Vendor ? TryVendor(bot, reward, npc) : TryQuest(bot, reward, npc))
+        {
+            bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
+            ai->DoSpecificAction("equip upgrades packet action", Event(), true);
+            LOG_DEBUG("playerbots", "Redeemed raid reward {} for {}", reward.ItemId, bot->GetName());
+            return true;
+        }
+    }
+    return false;
+}
+
+bool TryRaidRewardQuest(Player* bot, uint32 id, ObjectGuid const& giver)
+{
+    if (!IsSafeToExchange(bot) || !IsRaidRewardQuest(id))
+        return false;
+
+    Creature* npc = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
+    if (!npc)
+        return false;
+
+    std::vector<size_t> candidates;
+    for (size_t index : OwnedCandidates(bot))
+        if (rewards[index].Type == Source::Quest && rewards[index].SourceId == id)
+            candidates.push_back(index);
+
+    Plan const plan = Select(bot, candidates, Mode::Plan);
+    if (!plan.Choice || !TryQuest(bot, *plan.Choice, npc))
+        return false;
+
+    bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
+    GET_PLAYERBOT_AI(bot)->RequestTierTokenCheck();
+    GET_PLAYERBOT_AI(bot)->DoSpecificAction("equip upgrades packet action", Event(), true);
+    return true;
+}
+
+uint32 FindRaidRewardDestination(Player* bot, bool& quest)
+{
+    if (!Enabled(bot))
+        return 0;
+    std::vector<size_t> const candidates = OwnedCandidates(bot);
+    Plan plan = Select(bot, candidates, Mode::Redeem);
+    if (!plan.Choice)
+    {
+        std::vector<size_t> unaccepted;
+        for (size_t index : candidates)
+            if (rewards[index].Type == Source::Quest && bot->GetQuestStatus(rewards[index].SourceId) == QUEST_STATUS_NONE)
+                unaccepted.push_back(index);
+        plan = Select(bot, unaccepted, Mode::Plan);
+    }
+    if (!plan.Choice)
+        return 0;
+    quest = plan.Choice->Type == Source::Quest;
+    return plan.Choice->SourceId;
 }
 
 void InitializeTierTokenRewards()
 {
+    if (!rewards.empty())
+        return;
+
     for (auto const& [entry, creature] : *sObjectMgr->GetCreatureTemplates())
     {
         VendorItemData const* vendor = sObjectMgr->GetNpcVendorItemList(entry);
         if (!vendor)
             continue;
-
         for (uint32 slot = 0; slot < vendor->GetItemCount(); ++slot)
         {
-            VendorItem const* vendorItem = vendor->GetItem(slot);
-            ItemTemplate const* reward = sObjectMgr->GetItemTemplate(vendorItem->item);
-            ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(vendorItem->ExtendedCost);
-            if (!cost || !reward || reward->Class != ITEM_CLASS_ARMOR || !reward->ItemSet ||
-                (vendorItem->IsGoldRequired(reward) && reward->BuyPrice) || cost->reqhonorpoints ||
-                cost->reqarenapoints || cost->reqpersonalarenarating)
+            VendorItem const* item = vendor->GetItem(slot);
+            ItemTemplate const* output = sObjectMgr->GetItemTemplate(item->item);
+            ItemExtendedCostEntry const* extended = sItemExtendedCostStore.LookupEntry(item->ExtendedCost);
+            if (!IsGear(output) || !output->ItemSet || output->BuyCount != 1 || !extended || extended->reqhonorpoints ||
+                extended->reqarenapoints || extended->reqpersonalarenarating)
                 continue;
-
-            for (uint8 requirement = 0; requirement < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++requirement)
-            {
-                uint32 const tokenId = cost->reqitem[requirement];
-                if (cost->reqitemcount[requirement] != 1 || !IsTierToken(sObjectMgr->GetItemTemplate(tokenId)))
-                    continue;
-
-                for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
-                    if (cost->reqitem[i])
-                        tierRequirements.insert(cost->reqitem[i]);
-
-                auto& rewards = tierTokenRewards[tokenId];
-                if (std::none_of(rewards.begin(), rewards.end(),
-                                 [vendorItem](TierReward const& candidate)
-                                 {
-                                     return candidate.ItemId == vendorItem->item &&
-                                            candidate.ExtendedCost == vendorItem->ExtendedCost;
-                                 }))
-                    rewards.push_back({vendorItem->item, vendorItem->ExtendedCost});
-            }
+            Reward reward{Source::Vendor, item->item, entry, item->ExtendedCost, {}};
+            for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
+                if (extended->reqitem[i])
+                    reward.Costs.push_back({extended->reqitem[i], extended->reqitemcount[i], false});
+            AddReward(std::move(reward));
         }
     }
 
-    for (auto& [tokenId, rewards] : tierTokenRewards)
-        std::sort(rewards.begin(), rewards.end(),
-                  [](TierReward const& left, TierReward const& right)
-                  {
-                      return left.ItemId < right.ItemId ||
-                             (left.ItemId == right.ItemId && left.ExtendedCost < right.ExtendedCost);
-                  });
+    for (auto const& [id, quest] : sObjectMgr->GetQuestTemplates())
+    {
+        bool delivery = true;
+        for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
+            if (quest->RequiredNpcOrGo[i])
+                delivery = false;
+        if (!delivery)
+            continue;
 
-    LOG_INFO("playerbots", "Loaded tier-token rewards for {} tokens", tierTokenRewards.size());
+        std::vector<Cost> costs;
+        bool hasToken = false;
+        for (uint8 i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
+        {
+            uint32 const entry = quest->RequiredItemId[i];
+            if (!entry)
+                continue;
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(entry);
+            bool const token = IsQuestToken(proto);
+            hasToken |= token;
+            costs.push_back({entry, quest->RequiredItemCount[i], proto && !token && !IsGear(proto)});
+        }
+        if (!hasToken)
+            continue;
+
+        uint32 const choices = quest->GetRewChoiceItemsCount();
+        uint32 const count = choices ? choices : quest->GetRewItemsCount();
+        for (uint32 i = 0; i < count; ++i)
+        {
+            uint32 const entry = choices ? quest->RewardChoiceItemId[i] : quest->RewardItemId[i];
+            ItemTemplate const* output = sObjectMgr->GetItemTemplate(entry);
+            if (IsGear(output) && (output->ItemSet || output->Quality >= ITEM_QUALITY_EPIC))
+                AddReward({Source::Quest, entry, id, choices ? i : 0, costs});
+        }
+    }
+
+    size_t vendorPaths = 0;
+    size_t questPaths = 0;
+    size_t armorCosts = 0;
+    size_t multiCosts = 0;
+    for (Reward const& reward : rewards)
+    {
+        if (reward.Type == Source::Vendor)
+            ++vendorPaths;
+        else
+            ++questPaths;
+        if (reward.Costs.size() > 1)
+            ++multiCosts;
+        if (std::any_of(reward.Costs.begin(), reward.Costs.end(),
+                [](Cost const& cost) { return IsGear(sObjectMgr->GetItemTemplate(cost.Entry)); }))
+            ++armorCosts;
+    }
+    LOG_INFO("playerbots", "Raid reward catalogue: {} vendor paths, {} quest paths, {} requirements, "
+             "{} multi-cost paths, {} equipment-cost paths", vendorPaths, questPaths, byCost.size(), multiCosts,
+             armorCosts);
 }
 
 void ScheduleTierTokenConversion(Player* bot, Item* token)
 {
-    if (!bot || !token || !sPlayerbotAIConfig.AutoConvertTierTokens ||
-        tierTokenRewards.find(token->GetEntry()) == tierTokenRewards.end())
-        return;
-
-    // The loot path still owns the item pointer. The next AI update reads the bags afresh.
-    if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
-        botAI->RequestTierTokenCheck();
+    if (Enabled(bot) && token && byCost.count(token->GetEntry()))
+        GET_PLAYERBOT_AI(bot)->RequestTierTokenCheck();
 }
 
 void ScheduleTierTokenConversionFromPacket(Player* bot, WorldPacket const& packet)
 {
-    if (!bot || !sPlayerbotAIConfig.AutoConvertTierTokens || packet.GetOpcode() != SMSG_ITEM_PUSH_RESULT)
+    if (!Enabled(bot) || packet.GetOpcode() != SMSG_ITEM_PUSH_RESULT)
         return;
 
     WorldPacket award(packet);
@@ -264,7 +705,6 @@ void ScheduleTierTokenConversionFromPacket(Player* bot, WorldPacket const& packe
     uint32 slot;
     uint32 entry;
     award >> owner >> received >> created >> sendChatMessage >> bag >> slot >> entry;
-    if (owner == bot->GetGUID() && tierRequirements.count(entry))
-        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
-            botAI->RequestTierTokenCheck();
+    if (owner == bot->GetGUID() && byCost.count(entry))
+        GET_PLAYERBOT_AI(bot)->RequestTierTokenCheck();
 }

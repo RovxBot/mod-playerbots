@@ -5,6 +5,7 @@
  */
 
 #include "TalkToQuestGiverAction.h"
+#include "TierTokenAction.h"
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
 #include "Event.h"
@@ -17,6 +18,9 @@
 
 bool TalkToQuestGiverAction::ProcessQuest(Quest const* quest, Object* questGiver)
 {
+    if (sPlayerbotAIConfig.AutoConvertTierTokens && IsRaidRewardQuest(quest->GetQuestId()))
+        return questGiver && TryRaidRewardQuest(bot, quest->GetQuestId(), questGiver->GetGUID());
+
     bool isCompleted = false;
     std::ostringstream out;
     out << "Quest ";
@@ -72,6 +76,9 @@ bool TalkToQuestGiverAction::ProcessQuest(Quest const* quest, Object* questGiver
 bool TalkToQuestGiverAction::TurnInQuest(Quest const* quest, Object* questGiver, std::ostringstream& out)
 {
     uint32 questID = quest->GetQuestId();
+
+    if (sPlayerbotAIConfig.AutoConvertTierTokens && IsRaidRewardQuest(questID))
+        return questGiver && TryRaidRewardQuest(bot, questID, questGiver->GetGUID());
 
     if (bot->GetQuestRewardStatus(questID))
         return false;

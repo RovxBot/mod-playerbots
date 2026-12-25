@@ -13,6 +13,7 @@
 #include "ItemUsageValue.h"
 #include "Playerbots.h"
 #include "ProfessionMgr.h"
+#include "TierTokenAction.h"
 
 namespace
 {
@@ -115,7 +116,8 @@ bool SmartDestroyItemAction::DestroyUntilBagSpace(std::vector<uint32> const& ite
     for (uint32 const itemId : itemIds)
     {
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-        if ((proto && ItemUsageValue::IsProfessionTool(bot, proto)) || ProfessionMgr::IsReserved(botAI, itemId))
+        if ((proto && ItemUsageValue::IsProfessionTool(bot, proto)) || ProfessionMgr::IsReserved(botAI, itemId) ||
+            IsReservedRaidRewardItem(bot, itemId))
             continue;
 
         FindItemByIdVisitor visitor(itemId);
