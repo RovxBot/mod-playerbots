@@ -1144,10 +1144,16 @@ void PlayerbotFactory::Refresh()
     // bot->SaveToDB(false, false);
 }
 
+bool PlayerbotFactory::BlockSupplyMaintenance() const
+{
+    using Policy = Playerbots::RoutineMaintenance::Action;
+    return Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(
+        bot, _playerGuildCommand ? Policy::PlayerGuildMaintenance : Policy::Refresh);
+}
+
 void PlayerbotFactory::InitConsumables()
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
+    if (BlockSupplyMaintenance())
         return;
 
     uint8 specTab = AiFactory::GetPlayerSpecTab(bot);
@@ -1352,6 +1358,19 @@ void PlayerbotFactory::InitConsumables()
         }
         default:
             break;
+    }
+
+    if (_playerGuildCommand && level >= 75)
+    {
+        constexpr uint32 STONEBLOOD = 46379;
+        constexpr uint32 FROST_WYRM = 46376;
+        constexpr uint32 ENDLESS_RAGE = 46377;
+        uint32 const flask = PlayerbotAI::IsTank(bot, true) ? STONEBLOOD :
+                             (PlayerbotAI::IsCaster(bot, true) || PlayerbotAI::IsHeal(bot, true)) ? FROST_WYRM :
+                                                                                                   ENDLESS_RAGE;
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(flask))
+            if (bot->CanUseItem(proto) == EQUIP_ERR_OK)
+                items.push_back({flask, 2});
     }
 
     for (std::pair<uint32, uint32> item : items)
@@ -4123,8 +4142,7 @@ static void DestroyObsoleteAmmo(Player* bot, ItemTemplate const* ammo)
 
 void PlayerbotFactory::InitAmmo()
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
+    if (BlockSupplyMaintenance())
         return;
 
     uint8 const botClass = bot->getClass();
@@ -4161,7 +4179,8 @@ void PlayerbotFactory::InitAmmo()
     if (!ammoProto)
         return;
 
-    DestroyObsoleteAmmo(bot, ammoProto);
+    if (!_playerGuildCommand)
+        DestroyObsoleteAmmo(bot, ammoProto);
 
     uint32 count = bot->GetItemCount(entry);
     uint32 maxCount = botClass == CLASS_HUNTER ? 6000 : 1000;
@@ -4178,7 +4197,8 @@ void PlayerbotFactory::InitAmmo()
         }
     }
 
-    bot->SetAmmo(entry);
+    if (!_playerGuildCommand || bot->HasItemCount(entry, 1))
+        bot->SetAmmo(entry);
 }
 
 uint32 PlayerbotFactory::CalcMixedGearScore(uint32 gs, uint32 quality)
@@ -4376,9 +4396,23 @@ void PlayerbotFactory::UnbindInstance()
 
 void PlayerbotFactory::InitPotions()
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
+    if (BlockSupplyMaintenance())
         return;
+
+    if (_playerGuildCommand && level >= 75)
+    {
+        constexpr uint32 RUNIC_HEALING = 33447;
+        constexpr uint32 RUNIC_MANA = 33448;
+        for (uint32 id : {RUNIC_HEALING, RUNIC_MANA})
+        {
+            if (id == RUNIC_MANA && !bot->GetMaxPower(POWER_MANA))
+                continue;
+            uint32 const count = bot->GetItemCount(id);
+            if (count < 5)
+                StoreItem(id, 5 - count);
+        }
+        return;
+    }
 
     uint32 effects[] = {SPELL_EFFECT_HEAL, SPELL_EFFECT_ENERGIZE};
     for (uint8 i = 0; i < 2; ++i)
@@ -4460,11 +4494,25 @@ std::vector<uint32> PlayerbotFactory::GetCurrentGemsCount()
 
 void PlayerbotFactory::InitFood()
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
+    if (BlockSupplyMaintenance())
         return;
 
-    if (botAI && botAI->HasCheat(BotCheatMask::food))
+    if (_playerGuildCommand && level >= 75)
+    {
+        // Mead Basted Caribou and Honeymint Tea. Avoid a template scan for each raid member.
+        for (uint32 id : {35953u, 33445u})
+        {
+            ItemTemplate const* food = sObjectMgr->GetItemTemplate(id);
+            if (!food || bot->CanUseItem(food) != EQUIP_ERR_OK)
+                continue;
+            uint32 const count = bot->GetItemCount(id);
+            if (count < food->GetMaxStackSize())
+                StoreItem(id, food->GetMaxStackSize() - count);
+        }
+        return;
+    }
+
+    if (!_playerGuildCommand && botAI && botAI->HasCheat(BotCheatMask::food))
     {
         return;
     }
@@ -4500,6 +4548,40 @@ void PlayerbotFactory::InitFood()
     {
         uint32 category = categories[i];
         std::vector<uint32>& ids = items[category];
+        if (ids.empty())
+            continue;
+        if (_playerGuildCommand)
+        {
+            // Prefer an existing stack. Repeated commands must not fill the bags with random food.
+            uint32 choice = 0;
+            uint32 stock = 0;
+            for (uint32 id : ids)
+            {
+                ItemTemplate const* food = sObjectMgr->GetItemTemplate(id);
+                if (!food || bot->CanUseItem(food) != EQUIP_ERR_OK)
+                    continue;
+                switch (food->Spells[0].SpellId)
+                {
+                    case 11007:
+                    case 11008:
+                    case 11009:
+                    case 11629:
+                    case 50986:
+                        continue;
+                }
+                uint32 const count = bot->GetItemCount(id);
+                stock += count;
+                if (!choice || count)
+                    choice = id;
+            }
+            if (choice)
+            {
+                uint32 const target = sObjectMgr->GetItemTemplate(choice)->GetMaxStackSize();
+                if (stock < target)
+                    StoreItem(choice, target - stock);
+            }
+            continue;
+        }
         int tries = 0;
         for (int j = 0; j < 2; j++)
         {
@@ -4529,8 +4611,7 @@ void PlayerbotFactory::InitFood()
 
 void PlayerbotFactory::InitReagents()
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
+    if (BlockSupplyMaintenance())
         return;
 
     std::vector<std::pair<uint32, uint32>> items;
@@ -4623,7 +4704,7 @@ void PlayerbotFactory::InitReagents()
                 if (level >= 20)
                     items.push_back({5177, 1});  // Water Totem
             }
-            else
+            else if (!_playerGuildCommand)
             {
                 ItemIds totemIds = {5175, 5176, 5177, 5178};
                 FindItemByIdsVisitor totemVisitor(totemIds);
@@ -4722,12 +4803,11 @@ void PlayerbotFactory::CleanupConsumables() // remove old consumables as part of
 
 void PlayerbotFactory::InitGlyphs(bool increment)
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
+    if (BlockSupplyMaintenance())
         return;
 
     bot->InitGlyphsForLevel();
-    if (!increment && botAI &&
+    if ((!increment || _playerGuildCommand) && botAI &&
         botAI->GetAiObjectContext()->GetValue<bool>("custom_glyphs")->Get())
         return;   // // Added for custom Glyphs - custom glyphs flag test
 
@@ -5015,10 +5095,10 @@ void PlayerbotFactory::InitGlyphs(bool increment)
                 }
             }
             if (!glyph)
-            {
                 continue;
-            }
             GlyphPropertiesEntry const* glyphEntry = sGlyphPropertiesStore.LookupEntry(glyph);
+            if (!glyphEntry)
+                continue;
             bot->CastSpell(bot, glyphEntry->SpellId,
                            TriggerCastFlags(TRIGGERED_FULL_MASK &
                                             ~(TRIGGERED_IGNORE_SHAPESHIFT | TRIGGERED_IGNORE_CASTER_AURASTATE)));
@@ -5027,6 +5107,8 @@ void PlayerbotFactory::InitGlyphs(bool increment)
         }
         else
         {
+            if (_playerGuildCommand)
+                continue;
             uint32 slot = bot->GetGlyphSlot(realSlot);
             GlyphSlotEntry const* gs = sGlyphSlotStore.LookupEntry(slot);
             if (!gs)
@@ -5516,8 +5598,7 @@ void PlayerbotFactory::ApplyEnchantTemplate(uint8 spec)
 
 void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
+    if (BlockSupplyMaintenance())
         return;
 
     std::vector<uint32> curCount = GetCurrentGemsCount();
@@ -5623,7 +5704,7 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
             }
         }
         // enchant item
-        if (bestEnchantId != -1)
+        if (bestEnchantId != -1 && (!_fillMissingOnly || !item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT)))
         {
             bot->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
             item->SetEnchantment(PERM_ENCHANTMENT_SLOT, bestEnchantId, 0, 0, bot->GetGUID());
@@ -5647,6 +5728,8 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
         for (uint32 enchant_slot = SOCK_ENCHANTMENT_SLOT; enchant_slot < SOCK_ENCHANTMENT_SLOT + MAX_GEM_SOCKETS;
              ++enchant_slot)
         {
+            if (_fillMissingOnly && item->GetEnchantmentId(EnchantmentSlot(enchant_slot)))
+                continue;
             uint32 socketIndex = enchant_slot - SOCK_ENCHANTMENT_SLOT;
             uint8 socketColor = item->GetTemplate()->Socket[socketIndex].Color;
 
@@ -5669,13 +5752,15 @@ void PlayerbotFactory::ApplyEnchantAndGemsNew(bool /*destroyOld*/)
 
                 // Limit jewelers (JC) epic gems to 3
                 bool isJewelersGem = gemTemplate->ItemLimitCategory == 2;
-                if (isJewelersGem && jewelersCount >= 3)
+                if (isJewelersGem && (_fillMissingOnly || jewelersCount >= 3))
                     continue;
 
                 GemPropertiesEntry const* gemProperties = sGemPropertiesStore.LookupEntry(gemTemplate->GemProperties);
                 if (!gemProperties)
                     continue;
 
+                if (_fillMissingOnly && (socketColor == 1) != (gemProperties->color == 1))
+                    continue;
                 if ((socketColor & gemProperties->color) == 0 && gemProperties->color == 1)  // meta socket
                     continue;
 
