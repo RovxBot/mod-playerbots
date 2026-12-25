@@ -103,6 +103,11 @@ public:
     void InitGuild();
 
 private:
+    friend class MaintenanceAction;
+    bool _playerGuildCommand = false;
+    bool _fillMissingOnly = false;
+    bool BlockSupplyMaintenance() const;
+
     enum class ProfessionSpecializationSpell : uint32
     {
         Weapon = 9787,

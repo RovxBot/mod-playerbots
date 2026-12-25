@@ -14,6 +14,7 @@
 #include "Playerbots.h"
 #include "ReputationMgr.h"
 #include "Trainer.h"
+#include "WorldSession.h"
 #include "RoutineMaintenance.h"
 
 bool TrainerAction::Execute(Event event)
@@ -211,10 +212,15 @@ bool MaintenanceAction::Execute(Event event)
         }
     }
 
-    botAI->TellMaster("I'm maintaining");
+    if (protectedBot && (!bot->GetSession() || !bot->GetSession()->IsHeadless() || bot->GetTradeData()))
+        return false;
+
+    bot->DurabilityRepairAll(false, 1.0f, false);
     PlayerbotFactory factory(bot, bot->GetLevel());
 
-    // Use the configured alt maintenance limits for protected guild members.
+    // The exception lives only on this command's factory. Other operations retain their refresh guards.
+    factory._playerGuildCommand = protectedBot;
+    factory._fillMissingOnly = protectedBot || botAI->IsAltBot();
     if (!botAI->IsAltBot() && !protectedBot)
     {
         factory.InitAttunementQuests();
@@ -289,7 +295,7 @@ bool MaintenanceAction::Execute(Event event)
             factory.InitMounts();
 
         if (sPlayerbotAIConfig.AltMaintenanceGlyphs)
-            factory.InitGlyphs(false);
+            factory.InitGlyphs(protectedBot);
 
         if (sPlayerbotAIConfig.AltMaintenanceKeyring)
             factory.InitKeyring();
@@ -299,8 +305,9 @@ bool MaintenanceAction::Execute(Event event)
             factory.ApplyEnchantAndGemsNew();
     }
 
-    bot->DurabilityRepairAll(false, 1.0f, false);
+    bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
     bot->SendTalentsInfoData(false);
+    botAI->TellMaster("I'm maintaining");
 
     return true;
 }
