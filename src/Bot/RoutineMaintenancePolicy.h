@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cstdint>
 
+#define PLAYERBOTS_ROUTINE_MAINTENANCE_PLAYER_GUILD 1
+
 namespace Playerbots::RoutineMaintenance
 {
 inline constexpr std::uint32_t ContractVersion = 1;
@@ -25,6 +27,7 @@ enum class Action : std::uint8_t
     PopulationTrim,
     LegacyGuildAssignment,
     AccountDeletion,
+    PlayerGuildMaintenance,
     Count
 };
 

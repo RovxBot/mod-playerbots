@@ -186,22 +186,35 @@ void TrainerAction::TellFooter(uint32 totalCost)
     }
 }
 
-bool MaintenanceAction::Execute(Event /*event*/)
+bool MaintenanceAction::Execute(Event event)
 {
-    if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(bot,
-                                                                      Playerbots::RoutineMaintenance::Action::Refresh))
-        return false;
-
+    using namespace Playerbots::RoutineMaintenance;
     if (!sPlayerbotAIConfig.MaintenanceCommand)
     {
         botAI->TellError("maintenance command is not allowed, please check the configuration.");
         return false;
     }
 
+    bool const protectedBot = ShouldBlockRoutineMaintenance(bot, Action::Refresh);
+    if (protectedBot)
+    {
+        Player* requester = event.getOwner();
+        if (!requester || !IsRealPlayer(requester) || !bot->GetGroup() ||
+            requester->GetGroup() != bot->GetGroup() || !bot->GetGuildId() ||
+            requester->GetGuildId() != bot->GetGuildId() ||
+            ShouldBlockRoutineMaintenance(bot, Action::PlayerGuildMaintenance))
+        {
+            botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
+                "maintenance_protected_error", "Maintenance is blocked by the character protection policy.", {}));
+            return false;
+        }
+    }
+
     botAI->TellMaster("I'm maintaining");
     PlayerbotFactory factory(bot, bot->GetLevel());
 
-    if (!botAI->IsAltBot())
+    // Use the configured alt maintenance limits for protected guild members.
+    if (!botAI->IsAltBot() && !protectedBot)
     {
         factory.InitAttunementQuests();
         factory.InitBags(false);
