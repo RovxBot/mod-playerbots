@@ -15,6 +15,8 @@
 #include "RandomItemMgr.h"
 #include "TierTokenAction.h"
 
+#include <unordered_set>
+
 static bool BotWantsToken(ItemTemplate const* proto, Player* bot, ItemUsage usage)
 {
     if (IsRaidRewardBot(bot))
@@ -37,14 +39,14 @@ bool LootRollAction::Execute(Event /*event*/)
 
     std::vector<Roll const*> rolls = group->GetRolls();
     bool voted = false;
-    bool pendingRewardRoll = false;
+    std::unordered_set<uint32> pendingRewardRoll;
     if (IsRaidRewardBot(bot))
         for (Roll const* roll : rolls)
         {
             auto const vote = roll->playerVote.find(bot->GetGUID());
             if (vote != roll->playerVote.end() && (vote->second == NEED || vote->second == GREED) &&
-                IsConvertibleTierToken(roll->itemid))
-                pendingRewardRoll = true;
+                IsRaidRewardRequirement(roll->itemid))
+                pendingRewardRoll.insert(roll->itemid);
         }
     for (Roll const* roll : rolls)
     {
@@ -71,11 +73,13 @@ bool LootRollAction::Execute(Event /*event*/)
         else
             itemUsageParam = std::to_string(itemId);
 
-        bool const raidToken = IsRaidRewardBot(bot) && IsConvertibleTierToken(itemId);
+        bool const rewardRequirement = IsRaidRewardBot(bot) && IsRaidRewardRequirement(itemId);
+        bool const wantsReward = rewardRequirement && ShouldNeedRaidReward(bot, itemId);
+        bool const raidToken = rewardRequirement && (IsConvertibleTierToken(itemId) || wantsReward);
         ItemUsage usage = raidToken ? ITEM_USAGE_NONE : AI_VALUE2(ItemUsage, "item usage", itemUsageParam);
 
         if (raidToken)
-            vote = !pendingRewardRoll && ShouldNeedRaidReward(bot, itemId) ? NEED : PASS;
+            vote = !pendingRewardRoll.count(itemId) && wantsReward ? NEED : PASS;
         else if (sRandomItemMgr.IsRewardToken(proto))
             vote = BotWantsToken(proto, bot, usage) ? NEED :
                 (IsRaidRewardBot(bot) ? PASS : GREED);
@@ -123,11 +127,17 @@ bool LootRollAction::Execute(Event /*event*/)
         else if (vote == GREED && !sPlayerbotAIConfig.LootGreedRollLevel)
             vote = PASS;
 
-        // A refused Need becomes Greed. A refused Disenchant follows LootGreedRollLevel.
+        // A refused Need on a wanted component can fall back to an allowed Greed.
         if (!roll->IsVoteAllowed(bot->GetGUID(), vote))
-            vote = !raidToken && (vote == NEED || sPlayerbotAIConfig.LootGreedRollLevel) ? GREED : PASS;
+        {
+            if (raidToken)
+                vote = vote == NEED && sPlayerbotAIConfig.LootGreedRollLevel &&
+                               roll->IsVoteAllowed(bot->GetGUID(), GREED) ? GREED : PASS;
+            else
+                vote = (vote == NEED || sPlayerbotAIConfig.LootGreedRollLevel) ? GREED : PASS;
+        }
         if (raidToken && (vote == NEED || vote == GREED))
-            pendingRewardRoll = true;
+            pendingRewardRoll.insert(itemId);
 
         switch (group->GetLootMethod())
         {
@@ -147,8 +157,13 @@ bool LootRollAction::Execute(Event /*event*/)
 
 RollVote LootRollAction::CalculateRollVote(ItemTemplate const* proto, ItemUsage usage)
 {
-    if (IsRaidRewardBot(bot) && IsConvertibleTierToken(proto->ItemId))
-        return ShouldNeedRaidReward(bot, proto->ItemId) ? NEED : PASS;
+    if (IsRaidRewardBot(bot) && IsRaidRewardRequirement(proto->ItemId))
+    {
+        if (ShouldNeedRaidReward(bot, proto->ItemId))
+            return NEED;
+        if (IsConvertibleTierToken(proto->ItemId))
+            return PASS;
+    }
 
     if (usage == ITEM_USAGE_NONE)
     {
@@ -222,14 +237,15 @@ bool MasterLootRollAction::Execute(Event event)
         return false;
 
     RollVote vote = CalculateRollVote(proto);
-    if (IsRaidRewardBot(bot) && IsConvertibleTierToken(itemId))
+    if (IsRaidRewardBot(bot) && IsRaidRewardRequirement(itemId))
     {
         for (Roll const* roll : group->GetRolls())
         {
             auto const previous = roll->playerVote.find(bot->GetGUID());
             if (roll->itemGUID == creatureGuid && !roll->IsVoteAllowed(bot->GetGUID(), vote))
-                vote = PASS;
-            if (roll->itemGUID != creatureGuid && IsConvertibleTierToken(roll->itemid) &&
+                vote = vote == NEED && sPlayerbotAIConfig.LootGreedRollLevel &&
+                               roll->IsVoteAllowed(bot->GetGUID(), GREED) ? GREED : PASS;
+            if (roll->itemGUID != creatureGuid && roll->itemid == itemId &&
                 previous != roll->playerVote.end() && (previous->second == NEED || previous->second == GREED))
                 vote = PASS;
         }
@@ -284,7 +300,8 @@ bool RollAction::Execute(Event event)
     bool const isUpgrade = usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP;
     bool const isToken = sRandomItemMgr.IsRewardToken(proto) ||
                          (IsRaidRewardBot(bot) && IsConvertibleTierToken(itemId));
-    if (isToken ? BotWantsToken(proto, bot, usage) : isGear && isUpgrade)
+    if (isToken ? BotWantsToken(proto, bot, usage) :
+                  isGear && (isUpgrade || ShouldNeedRaidReward(bot, itemId)))
         bot->DoRandomRoll(1, 100);
 
     return true;

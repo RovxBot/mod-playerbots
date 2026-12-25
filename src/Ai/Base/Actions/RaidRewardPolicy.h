@@ -7,6 +7,7 @@
 #ifndef PLAYERBOTS_RAIDREWARDPOLICY_H
 #define PLAYERBOTS_RAIDREWARDPOLICY_H
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -29,11 +30,17 @@ enum class Mode
     Plan
 };
 
-// A roll provides only the offered item. A quest material may be collected later.
-template <class Count>
-bool HasCosts(std::vector<Cost> const& costs, Count owned, Mode mode, std::uint32_t offered = 0,
-              bool allowFarmable = false)
+inline bool IsPlanning(Mode mode)
 {
+    return mode == Mode::Roll || mode == Mode::Plan;
+}
+
+// Acquisition can happen in any order. A roll must offer a missing component;
+// the complete exact payment is mandatory only when redeeming.
+template <class Count>
+bool HasCosts(std::vector<Cost> const& costs, Count owned, Mode mode, std::uint32_t offered = 0)
+{
+    bool missingOffered = false;
     for (std::size_t i = 0; i < costs.size(); ++i)
     {
         Cost const& cost = costs[i];
@@ -43,14 +50,13 @@ bool HasCosts(std::vector<Cost> const& costs, Count owned, Mode mode, std::uint3
             if (costs[j].Entry == cost.Entry)
                 return false;
 
-        std::uint64_t available = owned(cost.Entry);
-        if (mode == Mode::Roll && cost.Entry == offered)
-            ++available;
-        if (available < cost.Count &&
-            !((mode == Mode::Roll || mode == Mode::Plan) && allowFarmable && cost.Farmable))
+        auto const available = owned(cost.Entry);
+        if (mode == Mode::Roll && cost.Entry == offered && available < cost.Count)
+            missingOffered = true;
+        if (!IsPlanning(mode) && available < cost.Count)
             return false;
     }
-    return !costs.empty();
+    return !costs.empty() && (mode != Mode::Roll || missingOffered);
 }
 
 // Reserve budget for already held awards before evaluating another roll.
@@ -74,6 +80,19 @@ bool Reserve(std::vector<Cost> const& costs, Count owned, Budget& used)
     return true;
 }
 
+// Reserve available inputs of an incomplete plan without pretending its
+// missing pieces exist. Track total demand separately for subsequent rolls.
+template <class Count>
+void ReserveAvailable(std::vector<Cost> const& costs, Count owned, Budget& used, Budget* demand = nullptr)
+{
+    for (Cost const& cost : costs)
+    {
+        used[cost.Entry] += std::min(cost.Count, Remaining(used, owned, cost.Entry));
+        if (demand)
+            (*demand)[cost.Entry] += cost.Count;
+    }
+}
+
 // Place the preflighted reward before committing the exact payment.
 template <class Place, class Pay>
 bool CommitPreparedExchange(Place place, Pay pay)
@@ -92,9 +111,9 @@ inline bool CanReconcile(bool enabled, bool aiAttached, bool headless)
 
 // A new roll needs a positive upgrade; an already owned award can be
 // converted into valid gear even if it is not an immediate upgrade.
-inline bool AcceptGain(Mode mode, float gain)
+inline bool AcceptGain(Mode mode, float gain, bool heldAward = false)
 {
-    return mode == Mode::Award || gain > 0.0f;
+    return mode == Mode::Award || (IsPlanning(mode) && heldAward) || gain > 0.0f;
 }
 
 inline bool PreferAward(float gain, std::uint32_t item, float bestGain, std::uint32_t bestItem)

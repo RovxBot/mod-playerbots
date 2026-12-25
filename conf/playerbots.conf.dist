@@ -303,7 +303,8 @@ Playerbots.RandomBotShowCloak = 1
 # Default: 1 (enabled)
 Playerbots.AutoEquipUpgradeLoot = 1
 
-# Evaluate gear rewards from vendor extended costs and item-delivery quests before rolling.
+# Plan gear rewards from vendor extended costs and item-delivery quests before rolling.
+# Collect and retain components in any order, including before reputation and other costs are met.
 # Every headless bot reconciles outstanding awards on login, loot, maintenance and periodic checks.
 # Redeem eligible awarded tokens even without an immediate upgrade; Need still requires progression.
 # Eligible rewards can be redeemed remotely. Costs, reputation and quest requirements still apply.

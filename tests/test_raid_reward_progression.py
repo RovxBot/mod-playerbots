@@ -95,6 +95,34 @@ class RaidRewardContract(unittest.TestCase):
         self.assertIn("ScheduleTierTokenConversionFromPacket(player, packet)", script)
         self.assertIn("botAI->UpdateAI(diff)", script)
 
+    def test_early_acquisition_and_retention(self):
+        source = (ACTIONS / "TierTokenAction.cpp").read_text()
+        compatible = source.split("bool CompatibleReward(", 1)[1].split("bool PlanEligible(", 1)[0]
+        planning = source.split("bool PlanEligible(", 1)[1].split("bool QuestEligible(", 1)[0]
+        evaluate = source.split("Plan Evaluate(", 1)[1].split("Plan Select(", 1)[0]
+        reserve = source.split("uint32 ReserveOwnedPlans(", 1)[1].split("bool IsSafeToExchange(", 1)[0]
+        need = source.split("bool ShouldNeedRaidReward(", 1)[1].split("bool IsReservedRaidRewardItem(", 1)[0]
+        keep = source.split("bool IsReservedRaidRewardItem(", 1)[1].split("bool PreserveRaidRewardOnReset(", 1)[0]
+        for gate in ("GetRepObjective", "GetReputationRank", "VendorTerms", "CanTakeQuest",
+                     "HasOwnedAward", "GetMoney"):
+            self.assertNotIn(gate, compatible)
+            self.assertNotIn(gate, planning)
+        self.assertIn("planning ? PlanEligible(bot, reward) : Eligible(bot, reward)", evaluate)
+        self.assertIn("Mode::Plan", reserve)
+        self.assertIn("ReserveAvailable", reserve)
+        self.assertIn("unreservedAward", reserve)
+        self.assertIn("heldDemand->second > count", need)
+        self.assertIn("Mode::Roll", need)
+        self.assertIn("plannedOutputs", need)
+        self.assertIn("CompatibleReward(bot, reward)", keep)
+        self.assertNotIn("hasToken", keep)
+        self.assertNotIn("HasOwnedAward", keep)
+        roll = (ACTIONS / "LootRollAction.cpp").read_text()
+        self.assertIn("pendingRewardRoll.count(itemId)", roll)
+        self.assertIn("pendingRewardRoll.insert(itemId)", roll)
+        self.assertIn("roll->itemid == itemId", roll)
+        self.assertNotIn("pendingRewardRoll = true", roll)
+
 
 if __name__ == "__main__":
     unittest.main()

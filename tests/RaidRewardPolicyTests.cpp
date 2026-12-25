@@ -41,23 +41,50 @@ int main()
     assert(PreferAward(-5.0f, 4, -15.0f, 3));
     assert(!PreferAward(-20.0f, 2, -15.0f, 3));
 
-    // AQ delivery: class/reputation are adapter checks, materials may be farmed after winning.
-    std::vector<Cost> aq{{token, 1, false}, {material, 5, true}, {repMaterial, 2, true}};
-    assert(HasCosts(aq, owned, Mode::Roll, token, true));
-    assert(!HasCosts(aq, owned, Mode::Plan, 0, true));
-    assert(!HasCosts(aq, owned, Mode::Redeem, 0, true));
-    assert(!HasCosts(aq, owned, Mode::Award, 0, true));
-    counts[token] = 1;
-    assert(HasCosts(aq, owned, Mode::Plan, 0, true));
-    assert(HasCosts(aq, owned, Mode::Roll, material, true));
-    assert(!HasCosts(aq, owned, Mode::Redeem, 0, true));
-    assert(!HasCosts(aq, owned, Mode::Award, 0, true));
+    // AQ helm: materials before the token, token before materials, or any
+    // other order. Actual redemption needs every component and external gates.
+    constexpr std::uint32_t secondScarab = 11;
+    std::vector<Cost> aq{{token, 1, false}, {material, 5, true}, {repMaterial, 2, true},
+                         {secondScarab, 5, true}};
+    assert(HasCosts(aq, owned, Mode::Plan));
+    assert(HasCosts(aq, owned, Mode::Roll, material));
+    assert(HasCosts(aq, owned, Mode::Roll, token));
+    assert(!HasCosts(aq, owned, Mode::Roll, heroic));
     counts[material] = 5;
+    assert(!HasCosts(aq, owned, Mode::Roll, material));
+    assert(HasCosts(aq, owned, Mode::Roll, secondScarab));
     counts[repMaterial] = 2;
-    assert(HasCosts(aq, owned, Mode::Redeem));
+    counts[secondScarab] = 5;
+    assert(HasCosts(aq, owned, Mode::Roll, token));
+    assert(!HasCosts(aq, owned, Mode::Award));
+    counts[token] = 1;
     assert(HasCosts(aq, owned, Mode::Award));
+    for (Cost const& cost : aq)
+    {
+        --counts[cost.Entry];
+        assert(HasCosts(aq, owned, Mode::Roll, cost.Entry));
+        assert(!HasCosts(aq, owned, Mode::Redeem));
+        assert(!HasCosts(aq, owned, Mode::Award));
+        ++counts[cost.Entry];
+    }
 
-    // T4/5/6, T7/8, heroic T9: one class token, same evaluator for every slot.
+    // Multiple outstanding rewards may demand the same material. Partial
+    // reservations consume only present units, while demand records all units.
+    Budget used, demand;
+    counts = {{token, 1}, {trophy, 1}, {material, 5}};
+    std::vector<Cost> other{{trophy, 1, false}, {material, 5, true}};
+    ReserveAvailable(aq, owned, used, &demand);
+    ReserveAvailable(other, owned, used, &demand);
+    assert(used[material] == 5 && demand[material] == 10);
+    assert(used[token] == 1 && used[trophy] == 1);
+    assert(Remaining(used, owned, material) == 0);
+    assert(Remaining(used, owned, token) == 0);
+    assert(HasCosts(other, [&](std::uint32_t id) { return Remaining(used, owned, id); },
+                    Mode::Roll, material));
+    assert(AcceptGain(Mode::Roll, -3.0f, true));
+    assert(!AcceptGain(Mode::Roll, -3.0f, false));
+
+    // T4/5/6, T7/8 and heroic T9: same policy without any raid-specific IDs.
     std::vector<Cost> single{{token, 1, false}};
     counts.clear();
     assert(HasCosts(single, owned, Mode::Roll, token));
@@ -65,50 +92,50 @@ int main()
     counts[token] = 1;
     assert(HasCosts(single, owned, Mode::Redeem));
 
-    // ToGC trophy and emblems: no spend or Need until both requirements can be met.
+    // ToGC trophy can be won before emblems; never exchange until both exist.
     std::vector<Cost> toc{{trophy, 1, false}, {emblem, 45, false}};
     counts.clear();
-    counts[emblem] = 44;
-    assert(!HasCosts(toc, owned, Mode::Roll, trophy));
-    counts[emblem] = 45;
     assert(HasCosts(toc, owned, Mode::Roll, trophy));
     counts[trophy] = 1;
-    Budget used;
+    assert(HasCosts(toc, owned, Mode::Roll, emblem));
+    counts[emblem] = 44;
+    assert(!HasCosts(toc, owned, Mode::Award));
+    counts[emblem] = 45;
+    assert(HasCosts(toc, owned, Mode::Award));
+    used.clear();
     assert(Reserve(toc, owned, used));
-    assert(!Reserve(toc, owned, used)); // no duplicate purchase from the same budget
+    assert(!Reserve(toc, owned, used));
     assert(Remaining(used, owned, emblem) == 0);
 
-    // ICC: 251 -> 264 -> 277. Missing worn/bag prerequisite blocks even if a mark is held.
+    // ICC marks may come before prerequisite armor, in either order.
     std::vector<Cost> iccBase{{emblem, 60, false}};
     std::vector<Cost> iccNormal{{base, 1, false}, {normalMark, 1, false}};
     std::vector<Cost> iccHeroic{{normal, 1, false}, {heroicMark, 1, false}};
     counts.clear();
-    counts[emblem] = 60;
+    assert(HasCosts(iccHeroic, owned, Mode::Roll, heroicMark));
     counts[heroicMark] = 1;
-    assert(HasCosts(iccBase, owned, Mode::Redeem));
-    assert(!HasCosts(iccNormal, owned, Mode::Roll, normalMark));
-    assert(!HasCosts(iccHeroic, owned, Mode::Redeem));
-    assert(!HasCosts(iccHeroic, owned, Mode::Award));
-    counts[base] = 1;
     assert(HasCosts(iccNormal, owned, Mode::Roll, normalMark));
-    assert(!HasCosts(iccHeroic, owned, Mode::Roll, heroicMark));
     counts[normalMark] = 1;
-    assert(HasCosts(iccNormal, owned, Mode::Redeem));
+    assert(!HasCosts(iccNormal, owned, Mode::Award));
+    assert(!HasCosts(iccHeroic, owned, Mode::Award));
+    counts[emblem] = 60;
+    assert(HasCosts(iccBase, owned, Mode::Redeem));
+    counts[emblem] = 0;
+    counts[base] = 1;
+    assert(HasCosts(iccNormal, owned, Mode::Award));
     counts[base] = counts[normalMark] = 0;
     counts[normal] = 1;
-    assert(HasCosts(iccHeroic, owned, Mode::Redeem));
+    assert(HasCosts(iccHeroic, owned, Mode::Award));
     used.clear();
     assert(Reserve(iccHeroic, owned, used));
     assert(!Reserve(iccHeroic, owned, used));
     counts[normal] = counts[heroicMark] = 0;
-    counts[heroic] = 1;
-    assert(!HasCosts(iccHeroic, owned, Mode::Redeem));
     assert(!HasCosts(iccHeroic, owned, Mode::Award));
 
-    // Repeated/malformed rows must never be charged twice. Missing material stays in inventory.
+    // Malformed rows are rejected at all stages.
     assert(!HasCosts({{token, 1, false}, {token, 1, false}}, owned, Mode::Roll, token));
     assert(!HasCosts({{token, 0, false}}, owned, Mode::Roll, token));
-    assert(!HasCosts({{0, 1, true}}, owned, Mode::Plan, 0, true));
+    assert(!HasCosts({{0, 1, true}}, owned, Mode::Plan));
     // Hyjal/AQ-style remote exchanges do not depend on a loaded creature.
     // Full bags or failed placement must leave every token, material and coin intact.
     counts = {{token, 1}, {material, 5}};

@@ -16,6 +16,7 @@ class ObjectGuid;
 
 void InitializeTierTokenRewards();
 bool IsRaidRewardBot(Player* bot);
+bool IsRaidRewardRequirement(uint32 entry);
 bool IsConvertibleTierToken(uint32 entry);
 bool IsRaidRewardQuest(uint32 quest);
 bool IsRaidVendorReward(uint32 entry);
