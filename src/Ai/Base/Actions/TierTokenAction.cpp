@@ -179,7 +179,7 @@ bool VendorTerms(Player* bot, Reward const& reward, uint32& price)
             continue;
         // A source-dependent condition without an NPC target fails closed.
         if (!sConditionMgr->IsObjectMeetToConditions(
-                bot, sConditionMgr->GetConditionsForVendorItem(reward.SourceId, reward.ItemId)))
+                bot, sConditionMgr->GetConditionsForNpcVendorEvent(reward.SourceId, reward.ItemId)))
             continue;
         price = item->IsGoldRequired(proto)
                     ? uint32(std::floor(double(proto->BuyPrice) * bot->GetReputationPriceDiscount(faction)))
