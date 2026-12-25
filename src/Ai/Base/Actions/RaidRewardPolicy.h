@@ -73,6 +73,16 @@ bool Reserve(std::vector<Cost> const& costs, Count owned, Budget& used)
     return true;
 }
 
+// Place the preflighted reward before committing the exact payment.
+template <class Place, class Pay>
+bool CommitPreparedExchange(Place place, Pay pay)
+{
+    if (!place())
+        return false;
+    pay();
+    return true;
+}
+
 inline float UpgradeGain(float candidate, float bestOwned)
 {
     return candidate > bestOwned ? candidate - bestOwned : 0.0f;

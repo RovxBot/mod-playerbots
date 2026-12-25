@@ -305,8 +305,8 @@ Playerbots.AutoEquipUpgradeLoot = 1
 
 # Evaluate gear rewards from vendor extended costs and item-delivery quests before rolling.
 # Outstanding awards are reconciled on login, loot, maintenance and periodic checks.
-# Redemption uses the actual vendor or quest giver; required items and reputation must be earned.
-# A solo bot can plan a travel target. Grouped bots keep their group's movement.
+# Eligible rewards can be redeemed remotely. Costs, reputation and quest requirements still apply.
+# Restricted vendor stock and unsupported exchanges are not redeemed automatically.
 # Default: 1 (enabled)
 Playerbots.AutoConvertTierTokens = 1
 

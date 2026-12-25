@@ -89,5 +89,21 @@ int main()
     assert(!HasCosts({{token, 1, false}, {token, 1, false}}, owned, Mode::Roll, token));
     assert(!HasCosts({{token, 0, false}}, owned, Mode::Roll, token));
     assert(!HasCosts({{0, 1, true}}, owned, Mode::Plan, 0, true));
+    // Hyjal/AQ-style remote exchanges do not depend on a loaded creature.
+    // Full bags or failed placement must leave every token, material and coin intact.
+    counts = {{token, 1}, {material, 5}};
+    unsigned gold = 100;
+    unsigned rewards = 0;
+    auto pay = [&]()
+    {
+        --counts[token];
+        counts[material] -= 5;
+        gold -= 25;
+    };
+    assert(!CommitPreparedExchange([] { return false; }, pay));
+    assert(counts[token] == 1 && counts[material] == 5 && gold == 100 && rewards == 0);
+    assert(CommitPreparedExchange([&] { ++rewards; return true; }, pay));
+    assert(counts[token] == 0 && counts[material] == 0 && gold == 75 && rewards == 1);
+    assert(!HasCosts(aq, owned, Mode::Redeem));
     std::cout << "Raid reward policy tests passed\n";
 }

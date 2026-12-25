@@ -23,7 +23,6 @@ bool ShouldNeedRaidReward(Player* bot, uint32 offered);
 bool IsReservedRaidRewardItem(Player* bot, uint32 entry);
 bool TryRaidRewardQuest(Player* bot, uint32 id, ObjectGuid const& giver);
 bool ReconcileRaidRewards(Player* bot, bool& pending);
-uint32 FindRaidRewardDestination(Player* bot, bool& quest);
 void ScheduleTierTokenConversion(Player* bot, Item* token);
 void ScheduleTierTokenConversionFromPacket(Player* bot, WorldPacket const& packet);
 

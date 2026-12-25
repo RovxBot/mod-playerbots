@@ -7,6 +7,9 @@
 #include "TierTokenAction.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -14,6 +17,7 @@
 
 #include "Bag.h"
 #include "Creature.h"
+#include "ConditionMgr.h"
 #include "DBCStores.h"
 #include "Item.h"
 #include "ItemTemplate.h"
@@ -64,6 +68,8 @@ std::unordered_map<uint32, std::vector<size_t>> byCost;
 std::unordered_set<uint32> vendorRewards;
 std::unordered_set<uint32> rewardOutputs;
 std::unordered_set<uint32> rewardQuests;
+std::unordered_map<uint32, std::vector<uint32>> questStarters;
+std::unordered_map<uint32, std::vector<uint32>> questEnders;
 
 bool Enabled(Player* bot)
 {
@@ -123,9 +129,59 @@ void VisitBags(Player* bot, Visit visit)
                     visit(item);
 }
 
+FactionTemplateEntry const* FriendlySource(Player* bot, uint32 entry)
+{
+    CreatureTemplate const* source = sObjectMgr->GetCreatureTemplate(entry);
+    if (!source)
+        return nullptr;
+    FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(source->faction);
+    if (!faction || Unit::GetFactionReactionTo(bot->GetFactionTemplateEntry(), faction) < REP_NEUTRAL)
+        return nullptr;
+    if (FactionEntry const* reputation = sFactionStore.LookupEntry(faction->faction))
+        if (reputation->CanHaveReputation() && bot->GetReputationRank(faction->faction) < REP_NEUTRAL)
+            return nullptr;
+    return faction;
+}
+
+bool HasFriendlyQuestSource(Player* bot, uint32 quest,
+                            std::unordered_map<uint32, std::vector<uint32>> const& relations)
+{
+    auto const found = relations.find(quest);
+    if (found == relations.end())
+        return false;
+    return std::any_of(found->second.begin(), found->second.end(),
+                       [bot](uint32 entry) { return FriendlySource(bot, entry) != nullptr; });
+}
+
+bool VendorTerms(Player* bot, Reward const& reward, uint32& price)
+{
+    ItemTemplate const* proto = sObjectMgr->GetItemTemplate(reward.ItemId);
+    FactionTemplateEntry const* faction = FriendlySource(bot, reward.SourceId);
+    VendorItemData const* list = sObjectMgr->GetNpcVendorItemList(reward.SourceId);
+    if (!proto || !faction || !list || proto->BuyCount != 1)
+        return false;
+
+    for (uint32 slot = 0; slot < list->GetItemCount(); ++slot)
+    {
+        VendorItem const* item = list->GetItem(slot);
+        if (!item || item->item != reward.ItemId || item->ExtendedCost != reward.CostId || item->maxcount)
+            continue;
+        // A source-dependent condition without an NPC target fails closed.
+        if (!sConditionMgr->IsObjectMeetToConditions(
+                bot, sConditionMgr->GetConditionsForVendorItem(reward.SourceId, reward.ItemId)))
+            continue;
+        price = item->IsGoldRequired(proto)
+                    ? uint32(std::floor(double(proto->BuyPrice) * bot->GetReputationPriceDiscount(faction)))
+                    : 0;
+        return price <= uint32(std::numeric_limits<int32>::max()) && bot->GetMoney() >= price;
+    }
+    return false;
+}
+
 bool QuestEligible(Player* bot, Quest const* quest)
 {
-    if (!quest || !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false))
+    if (!quest || !bot->SatisfyQuestClass(quest, false) || !bot->SatisfyQuestRace(quest, false) ||
+        !bot->SatisfyQuestLevel(quest, false) || !bot->SatisfyQuestSkill(quest, false))
         return false;
     if (!quest->IsRepeatable() && bot->GetQuestRewardStatus(quest->GetQuestId()))
         return false;
@@ -135,8 +191,12 @@ bool QuestEligible(Player* bot, Quest const* quest)
         bot->GetReputationMgr().GetReputation(quest->GetRepObjectiveFaction()) < quest->GetRepObjectiveValue())
         return false;
 
-    QuestStatus const status = bot->GetQuestStatus(quest->GetQuestId());
-    return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE || bot->CanTakeQuest(quest, false);
+    uint32 const id = quest->GetQuestId();
+    if (!HasFriendlyQuestSource(bot, id, questEnders))
+        return false;
+    QuestStatus const status = bot->GetQuestStatus(id);
+    return status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE ||
+           (HasFriendlyQuestSource(bot, id, questStarters) && bot->CanTakeQuest(quest, false));
 }
 
 bool Eligible(Player* bot, Reward const& reward)
@@ -149,28 +209,15 @@ bool Eligible(Player* bot, Reward const& reward)
         return false;
     if (proto->Class == ITEM_CLASS_WEAPON && !sRandomItemMgr.CanEquipWeapon(proto, bot->getClass()))
         return false;
+    if (proto->RequiredReputationFaction &&
+        (!sFactionStore.LookupEntry(proto->RequiredReputationFaction) ||
+         bot->GetReputationRank(proto->RequiredReputationFaction) <
+             static_cast<ReputationRank>(proto->RequiredReputationRank)))
+        return false;
     if (reward.Type == Source::Quest)
         return QuestEligible(bot, sObjectMgr->GetQuestTemplate(reward.SourceId));
-    CreatureTemplate const* vendorTemplate = sObjectMgr->GetCreatureTemplate(reward.SourceId);
-    if (!vendorTemplate)
-        return false;
-    FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(vendorTemplate->faction);
-    if (!faction || Unit::GetFactionReactionTo(bot->GetFactionTemplateEntry(), faction) < REP_NEUTRAL)
-        return false;
-    if (proto->BuyPrice && bot->GetMoney() < proto->BuyPrice)
-    {
-        VendorItemData const* vendor = sObjectMgr->GetNpcVendorItemList(reward.SourceId);
-        if (!vendor)
-            return false;
-        for (uint32 i = 0; i < vendor->GetItemCount(); ++i)
-        {
-            VendorItem const* item = vendor->GetItem(i);
-            if (item->item == reward.ItemId && item->ExtendedCost == reward.CostId && !item->IsGoldRequired(proto))
-                return true;
-        }
-        return false;
-    }
-    return true;
+    uint32 price = 0;
+    return VendorTerms(bot, reward, price);
 }
 
 bool Affordable(Player* bot, Reward const& reward, Mode mode, uint32 offered, Budget const& used)
@@ -378,55 +425,129 @@ bool IsSafeToExchange(Player* bot)
            !bot->IsInCombat() && !bot->GetTradeData() && !bot->GetSession()->IsLoggingOut();
 }
 
-bool TryVendor(Player* bot, Reward const& reward, Creature* npc)
+struct Payment
 {
-    if (!npc)
-        return false;
-    VendorItemData const* list = npc->GetVendorItems();
-    if (!list)
-        return false;
+    Item* Stack;
+    uint32 Count;
+};
 
-    for (uint32 slot = 0; slot < list->GetItemCount(); ++slot)
+// Resolve exact accessible stacks before any mutation. Bank contents are not payment.
+bool PreparePayment(Player* bot, Reward const& reward, std::vector<Payment>& payment)
+{
+    for (Cost const& cost : reward.Costs)
     {
-        VendorItem const* item = list->GetItem(slot);
-        if (item->item != reward.ItemId || item->ExtendedCost != reward.CostId)
-            continue;
-        uint32 const previous = bot->GetItemCount(reward.ItemId);
-        // The real vendor enforces money, stock, conditions, costs and item placement.
-        bot->BuyItemFromVendorSlot(npc->GetGUID(), slot, reward.ItemId, 1, NULL_BAG, NULL_SLOT);
-        return bot->GetItemCount(reward.ItemId) > previous;
+        uint32 remaining = cost.Count;
+        auto addStack = [&](Item* item)
+        {
+            if (!remaining || !item || item->GetEntry() != cost.Entry || item->GetOwner() != bot ||
+                item->IsInTrade() || (item->IsEquipped() &&
+                    bot->CanUnequipItem(item->GetPos(), false) != EQUIP_ERR_OK))
+                return;
+            uint32 const count = std::min(remaining, item->GetCount());
+            payment.push_back({item, count});
+            remaining -= count;
+        };
+        VisitBags(bot, addStack);
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            addStack(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+        if (remaining)
+            return false;
     }
-    return false;
+    return true;
 }
 
-bool TryQuest(Player* bot, Reward const& reward, Creature* npc)
+bool TryVendor(Player* bot, Reward const& reward)
+{
+    uint32 price = 0;
+    if (!IsSafeToExchange(bot) || !Eligible(bot, reward) ||
+        !Affordable(bot, reward, Mode::Redeem, 0, {}) || !VendorTerms(bot, reward, price))
+        return false;
+
+    std::vector<Payment> payment;
+    if (!PreparePayment(bot, reward, payment))
+        return false;
+
+    // Require a free destination, even if the consumed token would free a slot.
+    // No payment is made until the reward has been successfully placed.
+    std::unique_ptr<Item> output(Item::CreateItem(reward.ItemId, 1, bot));
+    if (!output)
+        return false;
+    ItemPosCountVec dest;
+    if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, output.get(), false) != EQUIP_ERR_OK ||
+        dest.size() != 1 || dest.front().count != 1 ||
+        bot->GetItemByPos(dest.front().pos))
+        return false;
+
+    Item* stored = nullptr;
+    return Playerbots::RaidRewards::CommitPreparedExchange(
+        [&]()
+        {
+            stored = bot->StoreItem(dest, output.release(), true);
+            return stored != nullptr;
+        },
+        [&]()
+        {
+            // All stacks were validated on this map thread. No asynchronous work intervenes.
+            for (Payment const& part : payment)
+            {
+                uint32 count = part.Count;
+                bot->DestroyItemCount(part.Stack, count, true);
+            }
+            if (price)
+                bot->ModifyMoney(-static_cast<int32>(price));
+            bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
+            bot->ItemAddedQuestCheck(reward.ItemId, 1);
+            bot->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_RECEIVE_EPIC_ITEM, reward.ItemId, 1);
+            bot->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_OWN_ITEM, reward.ItemId, 1);
+            bot->SendNewItem(stored, 1, true, false);
+        });
+}
+
+bool TryQuest(Player* bot, Reward const& reward, Creature* npc = nullptr)
 {
     Quest const* quest = sObjectMgr->GetQuestTemplate(reward.SourceId);
-    if (!npc || !quest || !QuestEligible(bot, quest))
+    if (!IsSafeToExchange(bot) || !quest || !Eligible(bot, reward) ||
+        !Affordable(bot, reward, Mode::Redeem, 0, {}))
         return false;
     uint32 const id = quest->GetQuestId();
     QuestStatus status = bot->GetQuestStatus(id);
     if (status == QUEST_STATUS_NONE || status == QUEST_STATUS_REWARDED)
     {
-        if (!npc->hasQuest(id) || !bot->CanTakeQuest(quest, false) || !bot->CanAddQuest(quest, false))
+        if (!bot->CanTakeQuest(quest, false) || !bot->SatisfyQuestLog(false) ||
+            !bot->CanAddQuest(quest, false))
             return false;
 
-        WorldPacket accept(CMSG_QUESTGIVER_ACCEPT_QUEST);
-        accept << npc->GetGUID() << id << uint32(0);
-        accept.rpos(0);
-        bot->GetSession()->HandleQuestgiverAcceptQuestOpcode(accept);
+        if (npc && npc->hasQuest(id))
+        {
+            WorldPacket accept(CMSG_QUESTGIVER_ACCEPT_QUEST);
+            accept << npc->GetGUID() << id << uint32(0);
+            accept.rpos(0);
+            bot->GetSession()->HandleQuestgiverAcceptQuestOpcode(accept);
+        }
+        else
+        {
+            if (quest->GetSrcSpell())
+                return false;
+            // Creature start/end relations were validated from the quest data.
+            bot->AddQuest(quest, bot);
+        }
         status = bot->GetQuestStatus(id);
     }
 
     if (status == QUEST_STATUS_INCOMPLETE && bot->CanCompleteQuest(id))
         bot->CompleteQuest(id);
+    if (bot->GetQuestStatus(id) != QUEST_STATUS_COMPLETE)
+        return false;
 
     if (!Affordable(bot, reward, Mode::Redeem, 0, {}) ||
-        !npc->hasInvolvedQuest(id) || !bot->CanRewardQuest(quest, reward.CostId, false))
+        !bot->CanRewardQuest(quest, reward.CostId, false))
         return false;
 
     uint32 const previous = bot->GetItemCount(reward.ItemId);
-    bot->RewardQuest(quest, reward.CostId, npc, true);
+    if (npc)
+        bot->RewardQuest(quest, reward.CostId, npc, true);
+    else
+        bot->RewardQuest(quest, reward.CostId, bot, true);
     return bot->GetItemCount(reward.ItemId) > previous;
 }
 }  // namespace
@@ -540,22 +661,14 @@ bool ReconcileRaidRewards(Player* bot, bool& pending)
         return false;
     }
 
-    PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
-    GuidVector const npcs = ai->GetAiObjectContext()->GetValue<GuidVector>("nearest npcs")->Get();
-    for (ObjectGuid const& guid : npcs)
-    {
-        Reward const& reward = *plan.Choice;
-        Creature* npc = bot->GetNPCIfCanInteractWith(
-            guid, reward.Type == Source::Vendor ? UNIT_NPC_FLAG_VENDOR : UNIT_NPC_FLAG_QUESTGIVER);
-        if (reward.Type == Source::Vendor ? TryVendor(bot, reward, npc) : TryQuest(bot, reward, npc))
-        {
-            bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
-            ai->DoSpecificAction("equip upgrades packet action", Event(), true);
-            LOG_DEBUG("playerbots", "Redeemed raid reward {} for {}", reward.ItemId, bot->GetName());
-            return true;
-        }
-    }
-    return false;
+    Reward const& reward = *plan.Choice;
+    if (!(reward.Type == Source::Vendor ? TryVendor(bot, reward) : TryQuest(bot, reward)))
+        return false;
+
+    bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
+    GET_PLAYERBOT_AI(bot)->DoSpecificAction("equip upgrades packet action", Event(), true);
+    LOG_DEBUG("playerbots", "Redeemed raid reward {} for {}", reward.ItemId, bot->GetName());
+    return true;
 }
 
 bool TryRaidRewardQuest(Player* bot, uint32 id, ObjectGuid const& giver)
@@ -564,7 +677,7 @@ bool TryRaidRewardQuest(Player* bot, uint32 id, ObjectGuid const& giver)
         return false;
 
     Creature* npc = bot->GetNPCIfCanInteractWith(giver, UNIT_NPC_FLAG_QUESTGIVER);
-    if (!npc)
+    if (!npc || !npc->hasInvolvedQuest(id))
         return false;
 
     std::vector<size_t> candidates;
@@ -572,7 +685,7 @@ bool TryRaidRewardQuest(Player* bot, uint32 id, ObjectGuid const& giver)
         if (rewards[index].Type == Source::Quest && rewards[index].SourceId == id)
             candidates.push_back(index);
 
-    Plan const plan = Select(bot, candidates, Mode::Plan);
+    Plan const plan = Select(bot, candidates, Mode::Redeem);
     if (!plan.Choice || !TryQuest(bot, *plan.Choice, npc))
         return false;
 
@@ -582,30 +695,15 @@ bool TryRaidRewardQuest(Player* bot, uint32 id, ObjectGuid const& giver)
     return true;
 }
 
-uint32 FindRaidRewardDestination(Player* bot, bool& quest)
-{
-    if (!Enabled(bot))
-        return 0;
-    std::vector<size_t> const candidates = OwnedCandidates(bot);
-    Plan plan = Select(bot, candidates, Mode::Redeem);
-    if (!plan.Choice)
-    {
-        std::vector<size_t> unaccepted;
-        for (size_t index : candidates)
-            if (rewards[index].Type == Source::Quest && bot->GetQuestStatus(rewards[index].SourceId) == QUEST_STATUS_NONE)
-                unaccepted.push_back(index);
-        plan = Select(bot, unaccepted, Mode::Plan);
-    }
-    if (!plan.Choice)
-        return 0;
-    quest = plan.Choice->Type == Source::Quest;
-    return plan.Choice->SourceId;
-}
-
 void InitializeTierTokenRewards()
 {
     if (!rewards.empty())
         return;
+
+    for (auto const& relation : *sObjectMgr->GetCreatureQuestRelationMap())
+        questStarters[relation.second].push_back(relation.first);
+    for (auto const& relation : *sObjectMgr->GetCreatureQuestInvolvedRelationMap())
+        questEnders[relation.second].push_back(relation.first);
 
     for (auto const& [entry, creature] : *sObjectMgr->GetCreatureTemplates())
     {
@@ -617,7 +715,7 @@ void InitializeTierTokenRewards()
             VendorItem const* item = vendor->GetItem(slot);
             ItemTemplate const* output = sObjectMgr->GetItemTemplate(item->item);
             ItemExtendedCostEntry const* extended = sItemExtendedCostStore.LookupEntry(item->ExtendedCost);
-            if (!IsGear(output) || !output->ItemSet || output->BuyCount != 1 || !extended || extended->reqhonorpoints ||
+            if (item->maxcount || !IsGear(output) || !output->ItemSet || output->BuyCount != 1 || !extended || extended->reqhonorpoints ||
                 extended->reqarenapoints || extended->reqpersonalarenarating)
                 continue;
             Reward reward{Source::Vendor, item->item, entry, item->ExtendedCost, {}};
@@ -630,7 +728,7 @@ void InitializeTierTokenRewards()
 
     for (auto const& [id, quest] : sObjectMgr->GetQuestTemplates())
     {
-        bool delivery = true;
+        bool delivery = questStarters.count(id) && questEnders.count(id);
         for (uint8 i = 0; i < QUEST_OBJECTIVES_COUNT; ++i)
             if (quest->RequiredNpcOrGo[i])
                 delivery = false;

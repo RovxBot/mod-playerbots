@@ -12,11 +12,12 @@ class RaidRewardContract(unittest.TestCase):
         for api in ("GetNpcVendorItemList", "sItemExtendedCostStore", "GetQuestTemplates",
                     "RequiredItemId", "RewardChoiceItemId", "RewardItemId"):
             self.assertIn(api, source)
-        for api in ("BuyItemFromVendorSlot", "GetNPCIfCanInteractWith", "CanTakeQuest",
-                    "CanRewardQuest", "RewardQuest", "GetRepObjectiveFaction"):
+        for api in ("GetConditionsForVendorItem", "IsObjectMeetToConditions", "CanTakeQuest",
+                    "CanRewardQuest", "RewardQuest", "GetRepObjectiveFaction",
+                    "GetCreatureQuestRelationMap", "GetCreatureQuestInvolvedRelationMap",
+                    "GetReputationPriceDiscount", "RequiredReputationFaction"):
             self.assertIn(api, source)
-        for bypass in ("DestroyItem(", "DestroyItemCount(", "CreateItem(", "StoreNewItem(",
-                       "SetReputation(", "ModifyMoney(", "SetMoney("):
+        for bypass in ("SetReputation(", "SetMoney(", "SetQuestStatus(", "BuyItemFromVendorSlot("):
             self.assertNotIn(bypass, source)
         self.assertIn("IsHeadless()", source)
         self.assertIn("!IsSelfBot(bot)", source)
@@ -40,8 +41,30 @@ class RaidRewardContract(unittest.TestCase):
         slot_lookup = ai.split("uint8 PlayerbotAI::FindEquipSlot", 1)[1].split("bool PlayerbotAI::IsSafe", 1)[0]
         self.assertNotIn("AutoUnequipOffhandIfNeed", slot_lookup)
         travel = (ACTIONS / "ChooseTravelTargetAction.cpp").read_text()
-        self.assertIn("!bot->GetGroup() && !botAI->HasGameClientMaster()", travel)
-        self.assertIn("Action::RandomTeleport", travel)
+        self.assertNotIn("FindRaidRewardDestination", travel)
+
+    def test_remote_exchange_preflight_and_payment(self):
+        source = (ACTIONS / "TierTokenAction.cpp").read_text()
+        vendor = source.split("bool TryVendor(", 1)[1].split("bool TryQuest(", 1)[0]
+        terms = source.split("bool VendorTerms(", 1)[1].split("bool QuestEligible(", 1)[0]
+        quest = source.split("bool TryQuest(", 1)[1].split("}  // namespace", 1)[0]
+        reconcile = source.split("bool ReconcileRaidRewards(", 1)[1].split("bool TryRaidRewardQuest(", 1)[0]
+        for blocked in ("nearest npcs", "GetNPCIfCanInteractWith", "GetGroup()", "TeleportTo"):
+            self.assertNotIn(blocked, reconcile)
+        self.assertIn("TryVendor(bot, reward)", reconcile)
+        self.assertIn("TryQuest(bot, reward)", reconcile)
+        for check in ("IsSafeToExchange", "Eligible", "Affordable", "VendorTerms", "PreparePayment",
+                      "CanStoreItem", "CommitPreparedExchange"):
+            self.assertIn(check, vendor)
+        self.assertLess(vendor.index("CanStoreItem"), vendor.index("StoreItem(dest"))
+        self.assertLess(vendor.index("StoreItem(dest"), vendor.index("DestroyItemCount"))
+        self.assertIn("if (price)", vendor)
+        self.assertIn("item->maxcount", terms)
+        self.assertIn("bot->GetMoney() >= price", terms)
+        self.assertIn("bot->CanTakeQuest", quest)
+        self.assertIn("bot->CanCompleteQuest", quest)
+        self.assertIn("bot->CanRewardQuest", quest)
+        self.assertIn("bot->RewardQuest(quest, reward.CostId, bot, true)", quest)
 
 
 if __name__ == "__main__":

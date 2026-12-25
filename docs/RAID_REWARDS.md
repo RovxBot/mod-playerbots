@@ -4,8 +4,8 @@ The optional AutoConvertTierTokens setting enables one shared catalogue, not a
 per-raid list. It is built on demand from creature vendor inventories, extended
 cost records, item templates and item-delivery quests. It indexes the inputs
 to eligible equipment rewards and evaluates the actual class/spec, slot, owned
-equipment and costs. The ordinary vendor and quest handlers remain the authority
-for purchases and turn-ins.
+equipment and costs. The original vendor and quest data remain the authority for the costs and
+eligibility of remote exchanges.
 
 ## Coverage and audit scope
 
@@ -21,8 +21,8 @@ for purchases and turn-ins.
 This is a structure audit and synthetic fixture coverage, not a validated
 enumeration of every live vendor/quest record. Availability is determined by the
 realm database. Only creature turn-ins and pure delivery quests are automatically
-redeemed by this adapter; mixed-objective quests, gameobject turn-ins, and
-unusual custom rewards are not covered by the automatic path.
+redeemed by this adapter; mixed-objective quests, gameobject turn-ins, limited
+stock, and unusual scripted or NPC-dependent rewards are not covered.
 
 ## Roll and redemption policy
 
@@ -38,14 +38,23 @@ unusual custom rewards are not covered by the automatic path.
 * Reconcile the actual inventory periodically, on award and at maintenance.
   No in-memory award event is needed after a login or restart. Reevaluate using
   current gear and spec rather than persisting stale target item IDs.
-* Redeem only at a valid nearby NPC using ordinary purchase/quest completion
-  APIs. Do not conjure rewards, bypass reputation or currency conditions, or
-  manually destroy the input item. If requirements, space or NPC access are
-  missing, retain the input.
-* Solo bots may select the appropriate trade/quest destination through normal
-  travel policy; grouped or controlled bots are not teleported away from their
-  group. A group must visit the appropriate NPC before conversion. This is a
-  deliberate change from remote inventory swaps.
+* Redeem remotely from the validated vendor or quest catalogue, regardless of
+  group membership or whether the relevant raid instance is loaded. No special
+  travel target, teleport or spawned vendor is needed.
+* Validate class/race, level, reputation, vendor conditions, exact extended
+  costs and discounted gold price before purchase. Limited stock is not
+  eligible. Source-dependent conditions that cannot be evaluated without a
+  creature fail closed. Keep the original token if requirements are not met.
+* Preflight each exact carried or equipped input stack and an empty reward
+  position before committing a vendor exchange. Place the reward first and
+  then consume the validated payment synchronously on the map thread. Full
+  bags defer even when payment would free a slot. Normal character persistence
+  applies; crash/restart durability still needs live validation.
+* Use actual quest start/end relations, eligibility, completion and reward
+  methods for delivery quests, with the bot as the local quest context.
+  Source-spell quests are not accepted remotely. NPC-specific quest scripts
+  are not invoked by the remote adapter; validate the supported realm quests
+  before rollout.
 
 The equipment evaluation estimates marginal set value using the existing stat
 weights. It is not a full combat simulation and does not model every individual
@@ -54,15 +63,16 @@ set-bonus spell, enchant, stat cap or encounter.
 ## Pre-release/runtime checklist
 
 Use disposable bots and the actual realm data at each enabled progression
-bracket. Confirm the expected catalog routes and NPC interactions, including
-faction and reputation. Award a token with/without its other costs, with
+bracket. Confirm the expected catalogue routes, faction and reputation, including
+Hyjal and AQ40 while the instances are unloaded. Repeat while in a player guild
+and grouped far from the reward NPC. Award a token with/without its other costs, with
 multiple eligible slots, with competing tokens, while in combat, with full bags,
 and across logout/worldserver restart. Check inventory and equipment before and
 after, including equipped prerequisite removal and exactly one reward per
 exchange. Repeat for AQ delivery materials, class tier tokens, trophy plus
 emblems, and the ICC base-to-normal-to-heroic chain. Test ordinary human
-players and protected guild bots, and confirm no automatic remote purchases or
-changes during combat. Validate direct armor drops independently.
+players and protected guild bots, and confirm no purchases or gear changes
+during combat, travel away from a group, or bypass of restricted conditions. Validate direct armor drops independently.
 
 The standalone tests exercise shared decision primitives and source integration
 contracts; a full module build and actual realm execution remain required.

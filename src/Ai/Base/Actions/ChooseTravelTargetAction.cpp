@@ -5,8 +5,6 @@
  */
 
 #include "ChooseTravelTargetAction.h"
-#include "RoutineMaintenance.h"
-#include "TierTokenAction.h"
 #include "ChatHelper.h"
 #include "LootObjectStack.h"
 #include "Playerbots.h"
@@ -45,54 +43,6 @@ void ChooseTravelTargetAction::getNewTarget(TravelTarget* newTarget, TravelTarge
 {
     // Join groups members
     bool foundTarget = SetGroupTarget(newTarget);
-
-    if (!foundTarget && !bot->GetGroup() && !botAI->HasGameClientMaster() &&
-        !Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(
-            bot, Playerbots::RoutineMaintenance::Action::RandomTeleport))
-    {
-        bool quest = false;
-        uint32 const destination = FindRaidRewardDestination(bot, quest);
-        if (destination && !quest)
-        {
-            WorldPosition location(bot);
-            std::vector<TravelDestination*> destinations;
-            std::vector<WorldPosition*> points;
-            for (TravelDestination* dest : TravelMgr::instance().getRpgTravelDestinations(bot, true, true))
-            {
-                if (dest->getEntry() != destination)
-                    continue;
-                std::vector<WorldPosition*> next = dest->nextPoint(&location);
-                if (!next.empty())
-                {
-                    destinations.push_back(dest);
-                    points.push_back(next.front());
-                }
-            }
-            if (getBestDestination(&destinations, &points))
-            {
-                newTarget->setTarget(destinations.front(), points.front());
-                foundTarget = newTarget->isActive();
-            }
-        }
-        else if (destination)
-        {
-            std::vector<TravelDestination*> destinations =
-                TravelMgr::instance().getQuestTravelDestinations(bot, destination, true, false);
-            std::vector<WorldPosition*> points;
-            WorldPosition location(bot);
-            for (TravelDestination* dest : destinations)
-            {
-                std::vector<WorldPosition*> next = dest->nextPoint(&location);
-                if (!next.empty())
-                    points.push_back(next.front());
-            }
-            if (getBestDestination(&destinations, &points))
-            {
-                newTarget->setTarget(destinations.front(), points.front());
-                foundTarget = newTarget->isActive();
-            }
-        }
-    }
 
     //Empty bags/repair
     if (!foundTarget && urand(1, 100) > 10 && bot->GetLevel() > 5)           //90% chance
