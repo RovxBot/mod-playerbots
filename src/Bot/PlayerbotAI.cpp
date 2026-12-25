@@ -42,6 +42,7 @@
 #include "PlayerbotMgr.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "TierTokenAction.h"
 #include "PositionValue.h"
 #include "RBAC.h"
 #include "RaceMgr.h"
@@ -271,6 +272,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot || !bot->GetSession() || !bot->IsInWorld() || bot->IsBeingTeleported() ||
         bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld())
         return;
+
+    if (sPlayerbotAIConfig.AutoConvertTierTokens)
+        UpdateTierTokens(elapsed);
 
     // Bots send no movement opcodes, so m_lastFallZ stays frozen and Player::IsFalling() (a Z test
     // against it) blocks LFG teleports. Unit::IsFalling() is the flag test, so real falls keep theirs.
@@ -5590,7 +5594,33 @@ void PlayerbotAI::Ping(float x, float y)
     }
 }
 
-// Helper function to iterate through items in the inventory and bags
+void PlayerbotAI::UpdateTierTokens(uint32 elapsed)
+{
+    if (_tierTokenDelay > elapsed && !_tierTokenRequested.load(std::memory_order_relaxed))
+    {
+        _tierTokenDelay -= elapsed;
+        return;
+    }
+
+    _tierTokenRequested.exchange(false, std::memory_order_relaxed);
+    constexpr uint32 RETRY_MS = 30 * IN_MILLISECONDS;
+    constexpr uint32 IDLE_MS = 300 * IN_MILLISECONDS;
+    _tierTokenDelay = IDLE_MS;
+    if (!IsRaidRewardBot(bot))
+        return;
+
+    if (!bot->IsAlive() || bot->IsInCombat() || bot->GetTradeData())
+    {
+        _tierTokenDelay = RETRY_MS;
+        return;
+    }
+
+    bool pending = false;
+    ReconcileRaidRewards(bot, pending);
+    if (pending)
+        _tierTokenDelay = RETRY_MS;
+}
+
 void PlayerbotAI::ForEachItemInInventory(std::function<bool(Item* item, ItemTemplate const* proto)> visit) const
 {
     // List out items in the main backpack
@@ -6619,7 +6649,7 @@ uint8 PlayerbotAI::FindEquipSlot(ItemTemplate const* proto, uint32 slot, bool sw
                     if (mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_POLEARM ||
                         mhWeaponProto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF)
                     {
-                        bot->AutoUnequipOffhandIfNeed(true);
+                        // Slot discovery must not change inventory during loot evaluation.
                         break;
                     }
                 }

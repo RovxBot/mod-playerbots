@@ -309,6 +309,7 @@ bool MaintenanceAction::Execute(Event event)
     bot->SendTalentsInfoData(false);
     botAI->TellMaster("I'm maintaining");
 
+    botAI->RequestTierTokenCheck();
     return true;
 }
 

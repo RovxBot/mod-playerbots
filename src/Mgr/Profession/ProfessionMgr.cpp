@@ -5,6 +5,7 @@
  */
 
 #include "ProfessionMgr.h"
+#include "TierTokenAction.h"
 
 #include <algorithm>
 #include <atomic>
@@ -723,7 +724,8 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
         ItemTemplate const* proto = item->GetTemplate();
         if (ItemUsageValue::IsProfessionTool(bot, proto))
             return;
-        inventory.Available[item->GetEntry()] += item->GetCount();
+        if (!IsReservedRaidRewardItem(bot, item->GetEntry()))
+            inventory.Available[item->GetEntry()] += item->GetCount();
         if (!_vendorsByItem.contains(item->GetEntry()))
             collectedItems.insert(item->GetEntry());
     };

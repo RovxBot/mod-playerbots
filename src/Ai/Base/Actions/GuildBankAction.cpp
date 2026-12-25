@@ -5,6 +5,7 @@
  */
 
 #include "GuildBankAction.h"
+#include "TierTokenAction.h"
 
 #include "AiObjectContext.h"
 #include "GuildMgr.h"
@@ -68,7 +69,8 @@ bool GuildBankAction::Execute(std::string const text, GameObject* bank)
 
 bool GuildBankAction::MoveFromCharToBank(Item* item, GameObject* bank, bool report)
 {
-    if (!item || !bank || !bot->GetGameObjectIfCanInteractWith(bank->GetGUID(), GAMEOBJECT_TYPE_GUILD_BANK))
+    if (!item || IsReservedRaidRewardItem(bot, item->GetEntry()) || !bank ||
+        !bot->GetGameObjectIfCanInteractWith(bank->GetGUID(), GAMEOBJECT_TYPE_GUILD_BANK))
         return false;
 
     uint32 playerSlot = item->GetSlot();

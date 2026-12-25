@@ -5,6 +5,7 @@
  */
 
 #include "QuestAction.h"
+#include "TierTokenAction.h"
 #include "BroadcastHelper.h"
 #include "Chat.h"
 #include "ChatHelper.h"
@@ -74,6 +75,8 @@ bool QuestAction::Execute(Event event)
 
 bool QuestAction::CompleteQuest(Player* player, uint32 entry)
 {
+    if (IsRaidRewardBot(player) && IsRaidRewardQuest(entry))
+        return false;
     Quest const* pQuest = sObjectMgr->GetQuestTemplate(entry);
 
     // If player doesn't have the quest

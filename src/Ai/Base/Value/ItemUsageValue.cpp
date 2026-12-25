@@ -18,6 +18,7 @@
 #include "Playerbots.h"
 #include "ProfessionMgr.h"
 #include "QuestAction.h"
+#include "TierTokenAction.h"
 #include "RandomItemMgr.h"
 #include "ServerFacade.h"
 #include "StatsWeightCalculator.h"
@@ -36,7 +37,8 @@ ItemUsage ItemUsageValue::Calculate()
     if (!proto)
         return ITEM_USAGE_NONE;
 
-    if (ProfessionMgr::IsReserved(botAI, itemId))
+    if (ProfessionMgr::IsReserved(botAI, itemId) ||
+        (proto->InventoryType == INVTYPE_NON_EQUIP && IsReservedRaidRewardItem(bot, itemId)))
         return ITEM_USAGE_KEEP;
 
     if (IsProfessionTool(bot, proto))
@@ -120,6 +122,12 @@ ItemUsage ItemUsageValue::Calculate()
     ItemUsage equip = QueryItemUsageForEquip(proto, randomPropertyId);
     if (equip != ITEM_USAGE_NONE)
         return equip;
+
+    if (IsReservedRaidRewardItem(bot, itemId))
+        return ITEM_USAGE_KEEP;
+
+    if (IsRaidRewardBot(bot) && IsConvertibleTierToken(itemId))
+        return ShouldNeedRaidReward(bot, itemId) ? ITEM_USAGE_QUEST : ITEM_USAGE_NONE;
 
     ItemUsage token = QueryItemUsageForToken(proto);
     if (token != ITEM_USAGE_NONE)
@@ -325,8 +333,9 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
 
     bool shouldEquip = false;
     // uint32 statWeight = sRandomItemMgr.GetLiveStatWeight(bot, itemProto->ItemId);
-    StatsWeightCalculator calculator(bot);
-    calculator.SetItemSetBonus(false);
+    bool const scoreSets = IsRaidRewardBot(bot) && itemProto->Class == ITEM_CLASS_ARMOR;
+    StatsWeightCalculator calculator(bot, scoreSets);
+    calculator.SetItemSetBonus(scoreSets);
     calculator.SetOverflowPenalty(false);
 
     // Apply PvP weights if the bot is specced for PvP
@@ -393,7 +402,9 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
 
     for (uint8 i = 0; i < possibleSlots; i++)
     {
-        bool shouldEquipInSlot = shouldEquip;
+        if (scoreSets)
+            itemScore = calculator.CalculateItem(itemProto->ItemId, randomPropertyId, uint8(dest + i));
+        bool shouldEquipInSlot = scoreSets ? itemScore > 0.0f : shouldEquip;
         Item* oldItem = bot->GetItemByPos(dest + i);
 
         // No item equipped
@@ -406,12 +417,15 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemTemplate const* itemProto, 
         }
 
         ItemTemplate const* oldItemProto = oldItem->GetTemplate();
-        float oldScore = calculator.CalculateItem(oldItemProto->ItemId, oldItem->GetInt32Value(ITEM_FIELD_RANDOM_PROPERTIES_ID));
+        float oldScore = calculator.CalculateItem(oldItemProto->ItemId,
+            oldItem->GetItemRandomPropertyId(), scoreSets ? int32(uint8(dest + i)) : -1);
         if (oldItem)
         {
             // uint32 oldStatWeight = sRandomItemMgr.GetLiveStatWeight(bot, oldItemProto->ItemId);
             if (itemScore || oldScore)
-                shouldEquipInSlot = itemScore > oldScore * sPlayerbotAIConfig.EquipUpgradeThreshold;
+                shouldEquipInSlot = itemScore > oldScore *
+                    (IsRaidRewardBot(bot) && IsRaidRewardOutput(itemProto->ItemId) ?
+                         1.0f : sPlayerbotAIConfig.EquipUpgradeThreshold);
         }
 
         bool existingShouldEquip = true;

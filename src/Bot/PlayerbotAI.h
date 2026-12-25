@@ -25,6 +25,7 @@
 #include "SpellHistory.h"
 #include "Util.h"
 #include "WorldPacket.h"
+#include <atomic>
 #include <stack>
 #include <unordered_set>
 
@@ -649,7 +650,13 @@ public:
     // Schedules a callback to run once after <delayMs> milliseconds.
     void AddTimedEvent(std::function<void()> callback, uint32 delayMs);
 
+    void RequestTierTokenCheck() { _tierTokenRequested.store(true, std::memory_order_relaxed); }
+
 private:
+    void UpdateTierTokens(uint32 elapsed);
+    std::atomic<bool> _tierTokenRequested{false};
+    uint32 _tierTokenDelay = 0;
+
     static void _fillGearScoreData(Player* player, Item* item, std::vector<uint32>* gearScore, uint32& twoHandScore,
                                    bool mixed = false);
     bool IsTellAllowed(PlayerbotSecurityLevel securityLevel = PLAYERBOT_SECURITY_ALLOW_ALL);

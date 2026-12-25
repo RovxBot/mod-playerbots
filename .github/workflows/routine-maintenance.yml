@@ -17,6 +17,9 @@ jobs:
             c++ -std="$standard" -O2 -pthread -Wall -Wextra -Werror -pedantic -Isrc/Bot \
               tests/RoutineMaintenancePolicyTests.cpp -o /tmp/maintenance-policy-tests
             /tmp/maintenance-policy-tests
+            c++ -std="$standard" -O2 -Wall -Wextra -Werror -pedantic -Isrc/Ai/Base/Actions \
+              tests/RaidRewardPolicyTests.cpp -o /tmp/raid-reward-tests
+            /tmp/raid-reward-tests
           done
       - name: Exercise source-extracted mutation guards and boundary contracts
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v

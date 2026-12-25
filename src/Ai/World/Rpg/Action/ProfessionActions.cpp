@@ -5,6 +5,7 @@
  */
 
 #include "ProfessionActions.h"
+#include "TierTokenAction.h"
 
 #include <algorithm>
 
@@ -51,7 +52,7 @@ constexpr float SERVICE_DISTANCE = 3.0f;
 bool HasReagents(Player* bot, ProfessionRecipe const& recipe)
 {
     for (auto const& [itemId, count] : recipe.Reagents)
-        if (!bot->HasItemCount(itemId, count))
+        if (IsReservedRaidRewardItem(bot, itemId) || !bot->HasItemCount(itemId, count))
             return false;
     return true;
 }
@@ -64,6 +65,8 @@ uint32 GetAuctionAmount(PlayerbotAI* botAI, Item const* item)
     Player* bot = botAI->GetBot();
     ItemTemplate const* proto = item->GetTemplate();
     uint32 const itemId = item->GetEntry();
+    if (IsReservedRaidRewardItem(bot, itemId))
+        return 0;
     if (proto->Class == ITEM_CLASS_RECIPE && proto->RequiredSkill && bot->HasSkill(proto->RequiredSkill) &&
         !bot->HasSpell(proto->Spells[2].SpellId))
         return 0;
@@ -328,7 +331,7 @@ bool ProfessionAction::CastStep(ProfessionStep& step, bool product)
     ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(step.SpellId);
     if (!recipe)
         return Fail();
-    if (!work.InputsChecked && !HasReagents(bot, *recipe))
+    if (!HasReagents(bot, *recipe))
     {
         if (!work.Supplies.empty())
         {
@@ -504,7 +507,7 @@ bool ProfessionPlanAction::Execute(Event /*event*/)
     {
         auto tryItem = [&](Item* item)
         {
-            if (!item || item->GetCount() < REFINEMENT_STACK_SIZE)
+            if (!item || item->GetCount() < REFINEMENT_STACK_SIZE || IsReservedRaidRewardItem(bot, item->GetEntry()))
                 return false;
             ItemTemplate const* proto = item->GetTemplate();
             uint32 spellId = 0;

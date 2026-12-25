@@ -303,13 +303,12 @@ Playerbots.RandomBotShowCloak = 1
 # Default: 1 (enabled)
 Playerbots.AutoEquipUpgradeLoot = 1
 
-# Converts awarded, non-stackable epic raid tier tokens into an affordable class/spec-appropriate tier-set upgrade
-# that the token purchases from a vendor, using EquipUpgradeThreshold. This applies only to loot awards,
-# never traded or created tokens. Bots only roll Need when a reward upgrades their gear and other item costs are met.
-# Conversion waits until the bot is out of combat and retries every 30 seconds while the awarded token stays in its bags.
-# All required items, including lower-tier pieces, must be equipped or in bags and are consumed during conversion.
-# Tokens remain untouched until an affordable, usable upgrade is available.
-# Only item costs are supported; exchanges that also charge gold, honor or arena points are left to vendors.
+# Plan gear rewards from vendor extended costs and item-delivery quests before rolling.
+# Collect and retain components in any order, including before reputation and other costs are met.
+# Every headless bot reconciles outstanding awards on login, loot, maintenance and periodic checks.
+# Redeem eligible awarded tokens even without an immediate upgrade; Need still requires progression.
+# Eligible rewards can be redeemed remotely. Costs, reputation and quest requirements still apply.
+# Restricted vendor stock and unsupported exchanges are not redeemed automatically.
 # Default: 1 (enabled)
 Playerbots.AutoConvertTierTokens = 1
 

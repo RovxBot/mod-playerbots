@@ -5,6 +5,7 @@
  */
 
 #include "LootAction.h"
+#include "TierTokenAction.h"
 
 #include "BroadcastHelper.h"
 #include "ChatHelper.h"
@@ -605,6 +606,9 @@ bool StoreLootAction::IsLootAllowed(uint32 itemid, PlayerbotAI* botAI)
     uint32 max = proto->MaxCount;
     if (max > 0 && botAI->GetBot()->HasItemCount(itemid, max, true))
         return false;
+
+    if (ShouldNeedRaidReward(botAI->GetBot(), itemid))
+        return true;
 
     if (proto->StartQuest)
     {
