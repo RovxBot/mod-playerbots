@@ -10,13 +10,13 @@
 #include <limits>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "DBCStores.h"
 #include "Item.h"
 #include "ItemTemplate.h"
 #include "Log.h"
-#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAIConfig.h"
@@ -24,11 +24,10 @@
 #include "RandomItemMgr.h"
 #include "StatsWeightCalculator.h"
 #include "WorldPacket.h"
+#include "WorldSession.h"
 
 namespace
 {
-constexpr uint32 TIER_TOKEN_RETRY_DELAY_MS = 30 * IN_MILLISECONDS;
-
 struct TierReward
 {
     uint32 ItemId;
@@ -37,6 +36,7 @@ struct TierReward
 
 // Populated on startup, before map updates begin; readers never modify this cache.
 std::unordered_map<uint32, std::vector<TierReward>> tierTokenRewards;
+std::unordered_set<uint32> tierRequirements;
 
 bool IsTierToken(ItemTemplate const* item)
 {
@@ -44,17 +44,50 @@ bool IsTierToken(ItemTemplate const* item)
            item->Quality == ITEM_QUALITY_EPIC && item->GetMaxStackSize() == 1;
 }
 
-bool CanAffordTierReward(Player* bot, TierReward const& reward)
+bool CanAffordTierReward(Player* bot, uint32 tokenId, TierReward const& reward)
 {
     ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(reward.ExtendedCost);
     if (!cost || cost->reqhonorpoints || cost->reqarenapoints || cost->reqpersonalarenarating)
         return false;
 
-    for (uint8 requirement = 0; requirement < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++requirement)
-        if (cost->reqitem[requirement] && !bot->HasItemCount(cost->reqitem[requirement], cost->reqitemcount[requirement]))
+    bool hasToken = false;
+    for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
+    {
+        uint32 const entry = cost->reqitem[i];
+        if (!entry)
+            continue;
+        uint32 const count = cost->reqitemcount[i];
+        if (!count || !bot->HasItemCount(entry, count))
             return false;
+        // Reject malformed costs where two rows could pass against the same stack.
+        for (uint8 previous = 0; previous < i; ++previous)
+            if (cost->reqitem[previous] == entry)
+                return false;
 
-    return bot->CanTakeMoreSimilarItems(reward.ItemId, 1) == EQUIP_ERR_OK;
+        if (entry == tokenId)
+        {
+            if (count != 1)
+                return false;
+            hasToken = true;
+            continue;
+        }
+
+        ItemTemplate const* part = sObjectMgr->GetItemTemplate(entry);
+        if (!part || entry == reward.ItemId)
+            return false;
+        if (part->Class == ITEM_CLASS_ARMOR)
+        {
+            // Never choose between two copies with different gems or enchants.
+            if (!part->ItemSet || count != 1 || bot->GetItemCount(entry) != 1)
+                return false;
+            Item* base = bot->GetItemByEntry(entry);
+            if (!base || (base->IsEquipped() && bot->CanUnequipItem(base->GetPos(), false) != EQUIP_ERR_OK))
+                return false;
+        }
+    }
+
+    return hasToken && !bot->HasItemCount(reward.ItemId, 1, true) &&
+           bot->CanTakeMoreSimilarItems(reward.ItemId, 1) == EQUIP_ERR_OK;
 }
 
 TierReward const* SelectTierReward(Player* bot, uint32 tokenId)
@@ -70,7 +103,7 @@ TierReward const* SelectTierReward(Player* bot, uint32 tokenId)
     float bestScore = std::numeric_limits<float>::lowest();
     TierReward const* bestReward = nullptr;
     StatsWeightCalculator calculator(bot, true);
-    calculator.SetItemSetBonus(false);
+    calculator.SetItemSetBonus(true);
     calculator.SetOverflowPenalty(false);
 
     for (TierReward const& candidate : tokenRewards->second)
@@ -78,26 +111,18 @@ TierReward const* SelectTierReward(Player* bot, uint32 tokenId)
         ItemTemplate const* reward = sObjectMgr->GetItemTemplate(candidate.ItemId);
         if (!reward || bot->CanUseItem(reward) != EQUIP_ERR_OK ||
             !sRandomItemMgr.CanEquipArmor(reward, bot->getClass(), bot->GetLevel()) ||
-            !CanAffordTierReward(bot, candidate))
+            !CanAffordTierReward(bot, tokenId, candidate))
             continue;
 
         uint8 const slot = botAI->FindEquipSlot(reward, NULL_SLOT, true);
         if (slot == NULL_SLOT)
             continue;
 
-        float const score = calculator.CalculateItem(candidate.ItemId);
+        float const score = calculator.CalculateItem(candidate.ItemId, 0, slot);
         if (score <= 0.0f)
             continue;
 
-        if (Item* equipped = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-        {
-            float const equippedScore =
-                calculator.CalculateItem(equipped->GetEntry(), equipped->GetItemRandomPropertyId());
-            if (equipped->GetEntry() == candidate.ItemId || score <= equippedScore ||
-                score <= equippedScore * sPlayerbotAIConfig.EquipUpgradeThreshold)
-                continue;
-        }
-
+        // Redemption uses the spec and set score. The equip action applies its own upgrade threshold.
         if (score > bestScore)
         {
             bestScore = score;
@@ -121,7 +146,8 @@ bool ConvertTierToken(Player* bot, Item* token)
 
     // Validate the replacement before consuming anything, including when the bags are full.
     ItemPosCountVec dest;
-    if (bot->CanStoreItem(token->GetBagSlot(), token->GetSlot(), dest, reward.get(), true) != EQUIP_ERR_OK)
+    if (bot->CanStoreItem(token->GetBagSlot(), token->GetSlot(), dest, reward.get(), true) != EQUIP_ERR_OK ||
+        dest.size() != 1 || dest.front().pos != token->GetPos() || dest.front().count != 1)
         return false;
 
     ItemExtendedCostEntry const* cost = sItemExtendedCostStore.LookupEntry(selected->ExtendedCost);
@@ -140,29 +166,26 @@ bool ConvertTierToken(Player* bot, Item* token)
               bot->GetName());
     return true;
 }
-
-void AttemptTierTokenConversion(ObjectGuid botGuid, ObjectGuid tokenGuid)
-{
-    Player* bot = ObjectAccessor::FindPlayer(botGuid);
-    PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
-    if (!botAI || !sPlayerbotAIConfig.AutoConvertTierTokens)
-        return;
-
-    Item* token = bot->GetItemByGuid(tokenGuid);
-    if (!token || !Player::IsInventoryPos(token->GetBagSlot(), token->GetSlot()))
-        return;
-
-    if (bot->IsAlive() && bot->IsInWorld() && !bot->IsBeingTeleported() && !bot->IsInCombat() && !bot->GetTradeData() &&
-        ConvertTierToken(bot, token))
-    {
-        botAI->DoSpecificAction("equip upgrades packet action", Event(), true);
-        return;
-    }
-
-    botAI->AddTimedEvent([botGuid, tokenGuid]() { AttemptTierTokenConversion(botGuid, tokenGuid); },
-                         TIER_TOKEN_RETRY_DELAY_MS);
-}
 }  // namespace
+
+bool IsConvertibleTierToken(uint32 entry)
+{
+    return tierTokenRewards.find(entry) != tierTokenRewards.end();
+}
+
+bool TryConvertTierToken(Player* bot, Item* token)
+{
+    PlayerbotAI* botAI = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+    if (!botAI || !sPlayerbotAIConfig.AutoConvertTierTokens || !bot->GetSession() ||
+        !bot->GetSession()->IsHeadless() || IsSelfBot(bot) || !token || token->GetOwner() != bot ||
+        !Player::IsInventoryPos(token->GetBagSlot(), token->GetSlot()) || token->GetCount() != 1 ||
+        bot->GetItemByPos(token->GetBagSlot(), token->GetSlot()) != token || !bot->IsAlive() || !bot->IsInWorld() ||
+        bot->IsBeingTeleported() || bot->IsInCombat() || bot->GetTradeData() || !ConvertTierToken(bot, token))
+        return false;
+
+    botAI->DoSpecificAction("equip upgrades packet action", Event(), true);
+    return true;
+}
 
 void InitializeTierTokenRewards()
 {
@@ -187,6 +210,10 @@ void InitializeTierTokenRewards()
                 uint32 const tokenId = cost->reqitem[requirement];
                 if (cost->reqitemcount[requirement] != 1 || !IsTierToken(sObjectMgr->GetItemTemplate(tokenId)))
                     continue;
+
+                for (uint8 i = 0; i < MAX_ITEM_EXTENDED_COST_REQUIREMENTS; ++i)
+                    if (cost->reqitem[i])
+                        tierRequirements.insert(cost->reqitem[i]);
 
                 auto& rewards = tierTokenRewards[tokenId];
                 if (std::none_of(rewards.begin(), rewards.end(),
@@ -217,18 +244,14 @@ void ScheduleTierTokenConversion(Player* bot, Item* token)
         tierTokenRewards.find(token->GetEntry()) == tierTokenRewards.end())
         return;
 
+    // The loot path still owns the item pointer. The next AI update reads the bags afresh.
     if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
-    {
-        ObjectGuid const botGuid = bot->GetGUID();
-        ObjectGuid const tokenGuid = token->GetGUID();
-        // Loot hooks run while the core still uses the awarded Item*. Defer its destruction until the next update.
-        botAI->AddTimedEvent([botGuid, tokenGuid]() { AttemptTierTokenConversion(botGuid, tokenGuid); }, 1);
-    }
+        botAI->RequestTierTokenCheck();
 }
 
 void ScheduleTierTokenConversionFromPacket(Player* bot, WorldPacket const& packet)
 {
-    if (!sPlayerbotAIConfig.AutoConvertTierTokens || packet.GetOpcode() != SMSG_ITEM_PUSH_RESULT)
+    if (!bot || !sPlayerbotAIConfig.AutoConvertTierTokens || packet.GetOpcode() != SMSG_ITEM_PUSH_RESULT)
         return;
 
     WorldPacket award(packet);
@@ -239,13 +262,9 @@ void ScheduleTierTokenConversionFromPacket(Player* bot, WorldPacket const& packe
     uint32 sendChatMessage;
     uint8 bag;
     uint32 slot;
-    uint32 tokenId;
-    award >> owner >> received >> created >> sendChatMessage >> bag >> slot >> tokenId;
-    if (owner != bot->GetGUID() || received || created || slot == uint32(-1))
-        return;
-
-    // Capture the GUID while the packet's slot still refers to the awarded item, before the AI queue runs.
-    Item* token = bot->GetItemByPos(bag, uint8(slot));
-    if (token && token->GetEntry() == tokenId)
-        ScheduleTierTokenConversion(bot, token);
+    uint32 entry;
+    award >> owner >> received >> created >> sendChatMessage >> bag >> slot >> entry;
+    if (owner == bot->GetGUID() && tierRequirements.count(entry))
+        if (PlayerbotAI* botAI = GET_PLAYERBOT_AI(bot))
+            botAI->RequestTierTokenCheck();
 }

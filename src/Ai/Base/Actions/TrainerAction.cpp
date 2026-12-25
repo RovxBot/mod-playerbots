@@ -302,6 +302,7 @@ bool MaintenanceAction::Execute(Event event)
     bot->DurabilityRepairAll(false, 1.0f, false);
     bot->SendTalentsInfoData(false);
 
+    botAI->RequestTierTokenCheck();
     return true;
 }
 

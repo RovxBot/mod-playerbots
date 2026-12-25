@@ -42,6 +42,7 @@
 #include "PlayerbotMgr.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "TierTokenAction.h"
 #include "PositionValue.h"
 #include "RBAC.h"
 #include "RaceMgr.h"
@@ -271,6 +272,9 @@ void PlayerbotAI::UpdateAI(uint32 elapsed, bool minimal)
     if (!bot || !bot->GetSession() || !bot->IsInWorld() || bot->IsBeingTeleported() ||
         bot->GetSession()->IsLoggingOut() || bot->IsDuringRemoveFromWorld())
         return;
+
+    if (sPlayerbotAIConfig.AutoConvertTierTokens)
+        UpdateTierTokens(elapsed);
 
     // Bots send no movement opcodes, so m_lastFallZ stays frozen and Player::IsFalling() (a Z test
     // against it) blocks LFG teleports. Unit::IsFalling() is the flag test, so real falls keep theirs.
@@ -5590,7 +5594,39 @@ void PlayerbotAI::Ping(float x, float y)
     }
 }
 
-// Helper function to iterate through items in the inventory and bags
+void PlayerbotAI::UpdateTierTokens(uint32 elapsed)
+{
+    if (_tierTokenDelay > elapsed && !_tierTokenRequested.load(std::memory_order_relaxed))
+    {
+        _tierTokenDelay -= elapsed;
+        return;
+    }
+
+    _tierTokenRequested.store(false, std::memory_order_relaxed);
+    constexpr uint32 RETRY_MS = 30 * IN_MILLISECONDS;
+    constexpr uint32 IDLE_MS = 300 * IN_MILLISECONDS;
+    _tierTokenDelay = IDLE_MS;
+    if (!bot->GetSession()->IsHeadless() || IsSelfBot(bot))
+        return;
+
+    if (!bot->IsAlive() || bot->IsInCombat() || bot->GetTradeData())
+    {
+        _tierTokenDelay = RETRY_MS;
+        return;
+    }
+
+    // A successful exchange invalidates the item. Stop the inventory walk immediately.
+    std::unordered_set<uint32> checked;
+    ForEachItemInInventory([&](Item* item, ItemTemplate const* proto)
+    {
+        if (!IsConvertibleTierToken(proto->ItemId) || !checked.insert(proto->ItemId).second)
+            return false;
+
+        _tierTokenDelay = RETRY_MS;
+        return TryConvertTierToken(bot, item);
+    });
+}
+
 void PlayerbotAI::ForEachItemInInventory(std::function<bool(Item* item, ItemTemplate const* proto)> visit) const
 {
     // List out items in the main backpack
