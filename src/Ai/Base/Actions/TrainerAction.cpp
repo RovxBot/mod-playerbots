@@ -188,21 +188,22 @@ void TrainerAction::TellFooter(uint32 totalCost)
 
 bool MaintenanceAction::Execute(Event event)
 {
-    using namespace Playerbots::RoutineMaintenance;
+    using MaintenancePolicyAction = Playerbots::RoutineMaintenance::Action;
+    using Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance;
     if (!sPlayerbotAIConfig.MaintenanceCommand)
     {
         botAI->TellError("maintenance command is not allowed, please check the configuration.");
         return false;
     }
 
-    bool const protectedBot = ShouldBlockRoutineMaintenance(bot, Action::Refresh);
+    bool const protectedBot = ShouldBlockRoutineMaintenance(bot, MaintenancePolicyAction::Refresh);
     if (protectedBot)
     {
         Player* requester = event.getOwner();
         if (!requester || !IsRealPlayer(requester) || !bot->GetGroup() ||
             requester->GetGroup() != bot->GetGroup() || !bot->GetGuildId() ||
             requester->GetGuildId() != bot->GetGuildId() ||
-            ShouldBlockRoutineMaintenance(bot, Action::PlayerGuildMaintenance))
+            ShouldBlockRoutineMaintenance(bot, MaintenancePolicyAction::PlayerGuildMaintenance))
         {
             botAI->TellError(PlayerbotTextMgr::instance().GetBotTextOrDefault(
                 "maintenance_protected_error", "Maintenance is blocked by the character protection policy.", {}));
