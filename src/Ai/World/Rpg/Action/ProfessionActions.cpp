@@ -180,6 +180,8 @@ public:
                 return false;
             work.AuctionBudget -= offer.Buyout;
             work.PurchasedItems.push_back(offer.Item);
+            ProfessionMgr::RecordOutcome(ProfessionOutcome::Buyout);
+            ProfessionMgr::RecordOutcome(ProfessionOutcome::PurchasedUnits, offer.Count);
         }
         work.PurchaseComplete = true;
         return true;
@@ -236,7 +238,10 @@ bool ProfessionAction::Fail()
 {
     ProfessionWork& work = botAI->rpgInfo.Profession;
     if (++work.Attempts >= MAX_PROFESSION_FAILURES)
+    {
+        ProfessionMgr::RecordOutcome(ProfessionOutcome::Failure);
         ProfessionMgr::Finish(botAI);
+    }
     else
         botAI->SetNextCheckDelay(sPlayerbotAIConfig.RepeatDelay);
     return true;
@@ -323,6 +328,7 @@ bool ProfessionAction::CastStep(ProfessionStep& step, bool product)
             return Fail();
         if (product)
             work.Products[step.ItemId] += made;
+        ProfessionMgr::RecordOutcome(product ? ProfessionOutcome::CraftedUnits : ProfessionOutcome::RefinedUnits, made);
         --step.Count;
         work.Attempts = 0;
         work.InputsChecked = false;
@@ -711,6 +717,7 @@ bool ProfessionAuctionAction::Execute(Event /*event*/)
         work.PendingItem.Clear();
         if (remaining >= work.BeforeCount)
             return Fail();
+        ProfessionMgr::RecordOutcome(ProfessionOutcome::ListedUnits, work.BeforeCount - remaining);
         work.AuctionItems.pop_back();
         work.AuctionSales.erase(itemGuid);
         work.Attempts = 0;

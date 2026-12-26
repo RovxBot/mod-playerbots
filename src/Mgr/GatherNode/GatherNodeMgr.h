@@ -25,6 +25,7 @@ struct GatherNodeSpawn
     WorldPosition pos{};
     uint32 skillId{0};  // SKILL_HERBALISM or SKILL_MINING
     uint32 reqSkillValue{0};
+    uint32 lootId{0};
 };
 
 /// Index of gatherable gameobject spawns (herbs/veins) on continent maps,
@@ -43,10 +44,12 @@ public:
     // Cheap check for CheckRpgStatusAvailable: any node in the bot's current
     // zone harvestable with its current skills?
     bool HasUsableNodes(Player* bot);
+    bool CanGatherMaterial(Player* bot, uint32 itemId) const;
 
     // Random pick among the 4 nearest unvisited usable nodes in the bot's
     // current zone (jitter keeps co-located bots from herding on one route).
-    GatherNodeSpawn const* GetNextNode(Player* bot, std::unordered_set<ObjectGuid::LowType> const& visited);
+    GatherNodeSpawn const* GetNextNode(Player* bot, std::unordered_set<ObjectGuid::LowType> const& visited,
+                                       uint32 material = 0);
 
     // Live (spawned + GO_STATE_READY) object for a spawn point, nullptr if
     // none. Only meaningful when the grid at the spawn position is loaded.
@@ -62,9 +65,12 @@ public:
     // right now, or nullptr. Deliberately not zone-filtered: a live node
     // just across a zone border still counts as "passing by".
     GatherNodeSpawn const* GetNearestLiveNode(Player* bot, std::unordered_set<ObjectGuid::LowType> const& visited,
-                                              float radius);
+                                              float radius, uint32 material = 0);
 
 private:
+    bool ProvidesMaterial(GatherNodeSpawn const& node, uint32 itemId) const;
+    std::unordered_map<uint32, std::unordered_set<uint32>> _materialsByLoot;
+    std::unordered_map<uint32, std::unordered_map<uint32, uint32>> _skillsByMaterial;
     bool IsUsable(PlayerbotAI* botAI, Player* bot, GatherNodeSpawn const& node);
 
     std::vector<GatherNodeSpawn> const* GetZoneNodes(uint32 mapId, uint32 zoneId) const;

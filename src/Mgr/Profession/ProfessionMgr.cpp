@@ -5,6 +5,8 @@
  */
 
 #include "ProfessionMgr.h"
+#include "GatherNodeMgr.h"
+#include "ReagentBasket.h"
 #include "TierTokenAction.h"
 
 #include <algorithm>
@@ -61,7 +63,10 @@ constexpr uint32 MAX_REAGENT_OFFERS = 32;
 constexpr uint32 MAX_REAGENT_ORDERS = 4;
 constexpr uint32 MAX_GEAR_OFFERS = 64;
 constexpr uint32 MAX_GEAR_EVALUATIONS = 8;
+constexpr uint32 MATERIAL_DEMAND_DURATION = 30 * MINUTE * IN_MILLISECONDS;
 std::atomic<uint64> nextProfessionGeneration{1};
+std::atomic<uint64> economyCounters[static_cast<size_t>(ProfessionOutcome::Count)]{};
+std::atomic<uint32> lastEconomyReport{0};
 
 struct PlanningInventory
 {
@@ -330,6 +335,9 @@ void ProfessionMgr::AuctionSold(AuctionEntry const& auction)
         !auction.bid)
         return;
     std::lock_guard<std::mutex> lock(_auctionMutex);
+    if (sRandomPlayerbotMgr.DedicatedAccountSnapshotReady() &&
+        sRandomPlayerbotMgr.IsDedicatedRandomAccount(sCharacterCache->GetCharacterAccountIdByGuid(auction.owner)))
+        RecordOutcome(ProfessionOutcome::AuctionSale);
     auto const property = _auctionProperties.find(auction.Id);
     if (property == _auctionProperties.end())
         return;
@@ -546,8 +554,51 @@ bool ProfessionMgr::CanStart(PlayerbotAI* botAI) const
            !botAI->GetBot()->IsNonMeleeSpellCast(false) && !botAI->GetBot()->IsFlying();
 }
 
+void ProfessionMgr::RecordOutcome(ProfessionOutcome outcome, uint32 count)
+{
+    economyCounters[static_cast<size_t>(outcome)].fetch_add(count, std::memory_order_relaxed);
+}
+
+uint32 ProfessionMgr::GetGatherMaterial(PlayerbotAI* botAI)
+{
+    auto& demand = botAI->rpgInfo.MaterialDemand;
+    if (!demand.ItemId)
+        return 0;
+    if (!sPlayerbotAIConfig.EnableProfessionLoop || GetMSTimeDiffToNow(demand.Started) >= MATERIAL_DEMAND_DURATION)
+        demand = {};
+    else if (botAI->GetBot()->GetItemCount(demand.ItemId) >= demand.TargetCount)
+    {
+        if (!demand.Satisfied)
+            RecordOutcome(ProfessionOutcome::DemandSatisfied);
+        demand.Satisfied = true;
+        return 0;
+    }
+    else
+        demand.Satisfied = false;
+    return demand.ItemId;
+}
+
 void ProfessionMgr::Start(PlayerbotAI* botAI) const
 {
+    // At most one summary per five minutes, regardless of how many map threads
+    // start a profession cycle. Counters are cumulative since process start.
+    uint32 last = lastEconomyReport.load(std::memory_order_relaxed);
+    uint32 const now = getMSTime();
+    if ((!last || GetMSTimeDiffToNow(last) >= 5 * MINUTE * IN_MILLISECONDS) &&
+        lastEconomyReport.compare_exchange_strong(last, now, std::memory_order_relaxed))
+    {
+        auto count = [](ProfessionOutcome outcome) {
+            return economyCounters[static_cast<size_t>(outcome)].load(std::memory_order_relaxed);
+        };
+        LOG_INFO("playerbots", "profession_economy buyouts={} purchased_units={} listed_units={} "
+                               "auction_sales={} vendor_units={} crafted_units={} refined_units={} "
+                               "material_demands={} demands_satisfied={} failures={}",
+                 count(ProfessionOutcome::Buyout), count(ProfessionOutcome::PurchasedUnits),
+                 count(ProfessionOutcome::ListedUnits), count(ProfessionOutcome::AuctionSale),
+                 count(ProfessionOutcome::VendorUnits), count(ProfessionOutcome::CraftedUnits),
+                 count(ProfessionOutcome::RefinedUnits), count(ProfessionOutcome::Demand),
+                 count(ProfessionOutcome::DemandSatisfied), count(ProfessionOutcome::Failure));
+    }
     ProfessionWork& work = botAI->rpgInfo.Profession;
     uint64 const generation = nextProfessionGeneration.fetch_add(1, std::memory_order_relaxed);
     uint32 const cursor = work.RecipeCursor;
@@ -601,6 +652,10 @@ void ProfessionMgr::Finish(PlayerbotAI* botAI)
 
 bool ProfessionMgr::IsReserved(PlayerbotAI* botAI, uint32 itemId)
 {
+    auto const& demand = botAI->rpgInfo.MaterialDemand;
+    if (sPlayerbotAIConfig.EnableProfessionLoop && demand.ItemId == itemId &&
+        GetMSTimeDiffToNow(demand.Started) < MATERIAL_DEMAND_DURATION)
+        return true;
     ProfessionWork const& work = botAI->rpgInfo.Profession;
     return work.Phase != ProfessionPhase::Done && (work.Reserved.contains(itemId) || work.Products.contains(itemId));
 }
@@ -790,31 +845,42 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
     time_t const now = GameTime::GetGameTime().count();
     auto buyReagent = [&](PlanningInventory& trial, uint32 itemId, uint32 count)
     {
-        if (!allowAuction || trial.Orders.size() == MAX_REAGENT_ORDERS)
+        if (!allowAuction || trial.Orders.size() >= MAX_REAGENT_ORDERS ||
+            trial.AuctionCost >= auctionBudget || trial.PurchaseCost >= budget)
             return false;
         auto const [offers, inserted] = reagentOffers.try_emplace(itemId);
         if (inserted)
             offers->second = GetReagentAuctions(house->houseId, itemId);
         uint32 const price = itemPrice(itemId);
-        for (ProfessionAuctionOffer const& offer : offers->second)
+        uint64 const remaining = std::min<uint64>(auctionBudget - trial.AuctionCost, budget - trial.PurchaseCost);
+        std::vector<ProfessionPlanning::Lot> lots;
+        for (uint32 index = 0; index < offers->second.size(); ++index)
         {
-            if (offer.Buyout > auctionBudget - trial.AuctionCost || trial.PurchaseCost + offer.Buyout > budget)
+            ProfessionAuctionOffer const& offer = offers->second[index];
+            if (offer.Buyout > remaining)
                 break;
-            if (offer.Count < count || offer.Count > 2 * uint64(count) || offer.Buyout > uint64(price) * offer.Count ||
-                !CanBuyFrom(bot, offer, now) ||
+            if (offer.Buyout > uint64(price) * offer.Count || !CanBuyFrom(bot, offer, now) ||
                 std::any_of(trial.Orders.begin(), trial.Orders.end(),
                             [&](ProfessionAuctionOffer const& order) { return offer.AuctionId == order.AuctionId; }))
                 continue;
-            trial.Orders.push_back(offer);
-            trial.AuctionCost += offer.Buyout;
-            trial.PurchaseCost += offer.Buyout;
-            uint32 const surplus = offer.Count - count;
-            trial.Available[itemId] += surplus;
-            trial.Generated[itemId] += surplus;
-            return true;
+            lots.push_back({index, offer.Count, offer.Buyout});
         }
-        return false;
+        auto basket = ProfessionPlanning::SelectReagentBasket(
+            std::move(lots), count, MAX_REAGENT_ORDERS - trial.Orders.size(), remaining);
+        if (!basket)
+            return false;
+        for (uint32 index : basket->Indices)
+            trial.Orders.push_back(offers->second[index]);
+        trial.AuctionCost += static_cast<uint32>(basket->Cost);
+        trial.PurchaseCost += basket->Cost;
+        uint32 const surplus = static_cast<uint32>(basket->Count - count);
+        trial.Available[itemId] += surplus;
+        trial.Generated[itemId] += surplus;
+        return true;
     };
+    uint32 demandScore = 0;
+    uint32 demandItem = 0;
+    uint32 demandCount = 0;
     uint32 bestScore = 0;
     double bestUnitCost = 0.0;
     double bestUnitProfit = 0.0;
@@ -883,6 +949,22 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
             if (owned >= uint32(output->MaxCount))
                 continue;
             maximumBatch = std::min(maximumBatch, (uint32(output->MaxCount) - owned) / recipe.OutputCount);
+        }
+        // Only a real, usable one-cast recipe can nominate an outdoor material.
+        // Keep ordinary gathering as the fallback; never target speculative sale stock.
+        if (!allowAuction && maximumBatch && score >= 2 && score > demandScore)
+        {
+            for (auto const& [itemId, count] : recipe.Reagents)
+            {
+                if (inventory.Available[itemId] >= count || questItems.contains(itemId) ||
+                    _vendorsByItem.contains(itemId) || IsReservedRaidRewardItem(bot, itemId) ||
+                    !sGatherNodeMgr.CanGatherMaterial(bot, itemId))
+                    continue;
+                demandScore = score;
+                demandItem = itemId;
+                demandCount = count;
+                break;
+            }
         }
         for (uint32 batch = maximumBatch; batch; --batch)
         {
@@ -1014,7 +1096,21 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
     }
     work.RecipeCursor = (work.RecipeCursor + candidateCount) % knownRecipes.size();
     if (!bestScore)
+    {
+        if (!allowAuction)
+            GetGatherMaterial(botAI);
+        if (!allowAuction && demandItem)
+        {
+            auto& demand = botAI->rpgInfo.MaterialDemand;
+            if (demand.ItemId != demandItem || demand.TargetCount != demandCount)
+            {
+                demand = {demandItem, demandCount, getMSTime()};
+                RecordOutcome(ProfessionOutcome::Demand);
+            }
+        }
         return false;
+    }
+    botAI->rpgInfo.MaterialDemand = {};
     work.Refinements = std::move(bestPlan.Refinements);
     work.Supplies = std::move(bestPlan.Supplies);
     work.Reserved = std::move(bestPlan.Reserved);

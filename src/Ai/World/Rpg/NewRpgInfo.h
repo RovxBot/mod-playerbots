@@ -85,6 +85,7 @@ struct NewRpgInfo
         uint32 lastReach{0};
         uint32 lastPassiveCheck{0};
         ObjectGuid::LowType lastSwitchedFrom{0};
+        uint32 preferredMaterial{0};
     };
     struct Idle
     {
@@ -95,6 +96,13 @@ struct NewRpgInfo
     };
 
     ProfessionWork Profession;
+    struct
+    {
+        uint32 ItemId{0};
+        uint32 TargetCount{0};
+        uint32 Started{0};
+        bool Satisfied{false};
+    } MaterialDemand;
 
     uint32 startT{0};  // start timestamp of the current status
 

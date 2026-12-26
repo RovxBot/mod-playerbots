@@ -125,6 +125,21 @@ struct ProfessionWork
     bool PurchaseComplete = false;
 };
 
+enum class ProfessionOutcome : uint8
+{
+    Buyout,
+    PurchasedUnits,
+    ListedUnits,
+    AuctionSale,
+    VendorUnits,
+    CraftedUnits,
+    RefinedUnits,
+    Demand,
+    DemandSatisfied,
+    Failure,
+    Count
+};
+
 struct ProfessionRecipe
 {
     uint32 SpellId = 0;
@@ -153,6 +168,8 @@ public:
     void Start(PlayerbotAI* botAI) const;
     bool BuildPlan(PlayerbotAI* botAI, bool allowAuction = false) const;
     static void Finish(PlayerbotAI* botAI);
+    static void RecordOutcome(ProfessionOutcome outcome, uint32 count = 1);
+    static uint32 GetGatherMaterial(PlayerbotAI* botAI);
     static bool IsReserved(PlayerbotAI* botAI, uint32 itemId);
     static bool CanRun(PlayerbotAI* botAI);
     static bool CanAuction(Item const* item);

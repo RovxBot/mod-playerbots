@@ -246,6 +246,7 @@ void SellAction::Sell(Item* item, bool force)
         ObjectGuid itemguid = item->GetGUID();
 
         uint32 botMoney = bot->GetMoney();
+        uint32 const before = item->GetCount();
 
         WorldPacket p(CMSG_SELL_ITEM);
         p << vendorguid << itemguid << countToSell;
@@ -253,6 +254,13 @@ void SellAction::Sell(Item* item, bool force)
         WorldPackets::Item::SellItem nicePacket(std::move(p));
         nicePacket.Read();
         bot->GetSession()->HandleSellItemOpcode(nicePacket);
+        if (botAI->rpgInfo.Profession.Phase == ProfessionPhase::Sell)
+        {
+            Item* remainingItem = bot->GetItemByGuid(itemguid);
+            uint32 const remaining = remainingItem ? remainingItem->GetCount() : 0;
+            if (remaining < before)
+                ProfessionMgr::RecordOutcome(ProfessionOutcome::VendorUnits, before - remaining);
+        }
 
         if (botAI->HasCheat(BotCheatMask::gold))
         {
