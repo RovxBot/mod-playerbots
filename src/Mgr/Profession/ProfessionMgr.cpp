@@ -5,6 +5,10 @@
  */
 
 #include "ProfessionMgr.h"
+#include "GatherNodeMgr.h"
+#include "ProfessionTraining.h"
+#include "ProfessionProgressionPolicy.h"
+#include "ReagentBasket.h"
 #include "TierTokenAction.h"
 
 #include <algorithm>
@@ -29,6 +33,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotFactory.h"
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "QuestDef.h"
@@ -50,6 +55,7 @@ constexpr uint32 MAX_PRODUCER_CHOICES = 4;
 constexpr uint32 MAX_RECIPE_EXPANSIONS = 128;
 constexpr uint32 MAX_DESTINATIONS = 256;
 constexpr float MAX_TRAVEL_DISTANCE = 15000.0f;
+constexpr float MAX_TRAINER_TRAVEL_DISTANCE = 2500.0f;
 constexpr uint32 MAX_AUCTION_DEFERRAL = HOUR * IN_MILLISECONDS;
 constexpr uint32 MIN_AUCTION_BALANCE = SILVER;
 constexpr uint32 MIN_AUCTION_PRICE_SAMPLES = 3;
@@ -61,7 +67,10 @@ constexpr uint32 MAX_REAGENT_OFFERS = 32;
 constexpr uint32 MAX_REAGENT_ORDERS = 4;
 constexpr uint32 MAX_GEAR_OFFERS = 64;
 constexpr uint32 MAX_GEAR_EVALUATIONS = 8;
+constexpr uint32 MATERIAL_DEMAND_DURATION = 30 * MINUTE * IN_MILLISECONDS;
 std::atomic<uint64> nextProfessionGeneration{1};
+std::atomic<uint64> economyCounters[static_cast<size_t>(ProfessionOutcome::Count)]{};
+std::atomic<uint32> lastEconomyReport{0};
 
 struct PlanningInventory
 {
@@ -112,9 +121,36 @@ void ProfessionMgr::Load()
     _vendorsByItem.clear();
     _creaturesByEntry.clear();
     _vendorsByMap.clear();
+    _trainersByMap.clear();
     _auctioneersByMap.clear();
     _mailboxesByMap.clear();
     _focusesByType.clear();
+
+    std::vector<ItemTemplate const*> vellums;
+    for (ItemTemplate const* item : *sObjectMgr->GetItemTemplateStoreFast())
+        if (item && (item->IsArmorVellum() || item->IsWeaponVellum()) &&
+            item->Bonding != BIND_QUEST_ITEM && item->Bonding != BIND_WHEN_PICKED_UP && !item->Duration)
+            vellums.push_back(item);
+
+    auto vellumFor = [&](SpellInfo const* spell)
+    {
+        ItemTemplate const* best = nullptr;
+        auto level = [](ItemTemplate const* item)
+        {
+            return item->RequiredLevel ? item->RequiredLevel : item->ItemLevel;
+        };
+        for (ItemTemplate const* item : vellums)
+        {
+            bool const matches = (spell->EquippedItemClass == ITEM_CLASS_ARMOR && item->IsArmorVellum()) ||
+                                 (spell->EquippedItemClass == ITEM_CLASS_WEAPON && item->IsWeaponVellum());
+            if (!matches || (!spell->HasAttribute(SPELL_ATTR2_ALLOW_LOW_LEVEL_BUFF) && level(item) < spell->BaseLevel))
+                continue;
+            if (!best || level(item) < level(best) ||
+                (level(item) == level(best) && item->ItemId < best->ItemId))
+                best = item;
+        }
+        return best ? best->ItemId : 0u;
+    };
 
     for (SkillLineAbilityEntry const* ability : sSkillLineAbilityStore)
     {
@@ -123,23 +159,46 @@ void ProfessionMgr::Load()
             continue;
 
         SpellInfo const* spell = sSpellMgr->GetSpellInfo(ability->Spell);
-        if (!spell || spell->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM ||
-            !sObjectMgr->GetItemTemplate(spell->Effects[EFFECT_0].ItemType) || _recipes.contains(spell->Id))
+        if (!spell || _recipes.contains(spell->Id))
             continue;
 
         ProfessionRecipe recipe;
         recipe.SpellId = spell->Id;
         recipe.SkillId = ability->SkillLine;
-        recipe.ItemId = spell->Effects[EFFECT_0].ItemType;
-        recipe.OutputCount = std::max(1, spell->Effects[EFFECT_0].CalcValue());
         recipe.RequiredSkill = ability->MinSkillLineRank;
         recipe.Focus = spell->RequiresSpellFocus;
+        for (auto const& effect : spell->Effects)
+        {
+            if (!effect.ItemType || !sObjectMgr->GetItemTemplate(effect.ItemType))
+                continue;
+            if (effect.Effect == SPELL_EFFECT_CREATE_ITEM)
+            {
+                recipe.ItemId = effect.ItemType;
+                recipe.OutputCount = std::max(1, effect.CalcValue());
+                break;
+            }
+            if (ability->SkillLine == SKILL_ENCHANTING && effect.Effect == SPELL_EFFECT_ENCHANT_ITEM)
+            {
+                recipe.TargetItemId = vellumFor(spell);
+                if (recipe.TargetItemId)
+                {
+                    recipe.ItemId = effect.ItemType;
+                    recipe.OutputCount = 1;
+                    break;
+                }
+            }
+        }
+        if (!recipe.ItemId)
+            continue;
         for (uint8 index = 0; index < MAX_SPELL_REAGENTS; ++index)
             if (spell->Reagent[index] > 0 && spell->ReagentCount[index] > 0)
                 recipe.Reagents.emplace_back(spell->Reagent[index], spell->ReagentCount[index]);
 
         if (recipe.Reagents.empty())
             continue;
+        // The enchant effect consumes the target vellum in addition to spell reagents.
+        if (recipe.TargetItemId)
+            recipe.Reagents.emplace_back(recipe.TargetItemId, 1);
 
         for (auto const& reagent : recipe.Reagents)
             _reagentItems.insert(reagent.first);
@@ -156,11 +215,16 @@ void ProfessionMgr::Load()
             continue;
 
         uint32 const flags = data.npcflag ? data.npcflag : creature->npcflag;
-        if (!(flags & (UNIT_NPC_FLAG_VENDOR | UNIT_NPC_FLAG_AUCTIONEER)))
+        if (!(flags & (UNIT_NPC_FLAG_VENDOR | UNIT_NPC_FLAG_AUCTIONEER | UNIT_NPC_FLAG_TRAINER)))
             continue;
 
         ProfessionDestination destination{WorldPosition(data.mapid, data.posX, data.posY, data.posZ), spawnId, data.id,
                                           creature->faction};
+        if (flags & UNIT_NPC_FLAG_TRAINER)
+            if (Trainer::Trainer const* trainer = sObjectMgr->GetTrainer(data.id))
+                if (trainer->GetTrainerType() == Trainer::Type::Tradeskill)
+                    _trainersByMap[data.mapid].push_back(destination);
+
         if (flags & UNIT_NPC_FLAG_AUCTIONEER)
             _auctioneersByMap[data.mapid].push_back(destination);
 
@@ -330,6 +394,9 @@ void ProfessionMgr::AuctionSold(AuctionEntry const& auction)
         !auction.bid)
         return;
     std::lock_guard<std::mutex> lock(_auctionMutex);
+    if (sRandomPlayerbotMgr.DedicatedAccountSnapshotReady() &&
+        sRandomPlayerbotMgr.IsDedicatedRandomAccount(sCharacterCache->GetCharacterAccountIdByGuid(auction.owner)))
+        RecordOutcome(ProfessionOutcome::AuctionSale);
     auto const property = _auctionProperties.find(auction.Id);
     if (property == _auctionProperties.end())
         return;
@@ -546,8 +613,56 @@ bool ProfessionMgr::CanStart(PlayerbotAI* botAI) const
            !botAI->GetBot()->IsNonMeleeSpellCast(false) && !botAI->GetBot()->IsFlying();
 }
 
+void ProfessionMgr::RecordOutcome(ProfessionOutcome outcome, uint32 count)
+{
+    economyCounters[static_cast<size_t>(outcome)].fetch_add(count, std::memory_order_relaxed);
+}
+
+uint32 ProfessionMgr::GetGatherMaterial(PlayerbotAI* botAI)
+{
+    auto& demand = botAI->rpgInfo.MaterialDemand;
+    if (!demand.ItemId)
+        return 0;
+    if (!sPlayerbotAIConfig.EnableProfessionLoop || GetMSTimeDiffToNow(demand.Started) >= MATERIAL_DEMAND_DURATION)
+        demand = {};
+    else if (botAI->GetBot()->GetItemCount(demand.ItemId) >= demand.TargetCount)
+    {
+        if (!demand.Satisfied)
+            RecordOutcome(ProfessionOutcome::DemandSatisfied);
+        demand.Satisfied = true;
+        return 0;
+    }
+    else
+        demand.Satisfied = false;
+    return demand.ItemId;
+}
+
 void ProfessionMgr::Start(PlayerbotAI* botAI) const
 {
+    // At most one summary per five minutes, regardless of how many map threads
+    // start a profession cycle. Counters are cumulative since process start.
+    uint32 last = lastEconomyReport.load(std::memory_order_relaxed);
+    uint32 const now = getMSTime();
+    if ((!last || GetMSTimeDiffToNow(last) >= 5 * MINUTE * IN_MILLISECONDS) &&
+        lastEconomyReport.compare_exchange_strong(last, now, std::memory_order_relaxed))
+    {
+        auto count = [](ProfessionOutcome outcome) {
+            return economyCounters[static_cast<size_t>(outcome)].load(std::memory_order_relaxed);
+        };
+        LOG_INFO("playerbots", "profession_economy buyouts={} purchased_units={} listed_units={} "
+                               "auction_sales={} vendor_units={} crafted_units={} refined_units={} "
+                               "material_demands={} demands_satisfied={} failures={} recipes_learned={} "
+                               "recipe_failures={} "
+                               "trainer_spells={} crafted_skill_gains={} gather_skill_gains={}",
+                 count(ProfessionOutcome::Buyout), count(ProfessionOutcome::PurchasedUnits),
+                 count(ProfessionOutcome::ListedUnits), count(ProfessionOutcome::AuctionSale),
+                 count(ProfessionOutcome::VendorUnits), count(ProfessionOutcome::CraftedUnits),
+                 count(ProfessionOutcome::RefinedUnits), count(ProfessionOutcome::Demand),
+                 count(ProfessionOutcome::DemandSatisfied), count(ProfessionOutcome::Failure),
+                 count(ProfessionOutcome::RecipesLearned), count(ProfessionOutcome::RecipeFailures),
+                 count(ProfessionOutcome::TrainerSpells), count(ProfessionOutcome::SkillGains),
+                 count(ProfessionOutcome::GatherSkillGains));
+    }
     ProfessionWork& work = botAI->rpgInfo.Profession;
     uint64 const generation = nextProfessionGeneration.fetch_add(1, std::memory_order_relaxed);
     uint32 const cursor = work.RecipeCursor;
@@ -568,7 +683,8 @@ void ProfessionMgr::Start(PlayerbotAI* botAI) const
     work.GearCursor = gearCursor;
     work.AuctionBudget = botAI->GetBot()->GetMoney() / AUCTION_BUDGET_DIVISOR;
     work.Ready = false;
-    work.Phase = maintenance ? ProfessionPhase::Sell : ProfessionPhase::Mail;
+    work.EarlyLearn = maintenance;
+    work.Phase = maintenance ? ProfessionPhase::Learn : ProfessionPhase::Mail;
     botAI->GetAiObjectContext()->GetValue<LootObject>("loot target")->Set(LootObject());
     ObjectGuid const botGuid = botAI->GetBot()->GetGUID();
     uint32 const delay = sPlayerbotAIConfig.ProfessionLoopInterval * IN_MILLISECONDS;
@@ -601,6 +717,10 @@ void ProfessionMgr::Finish(PlayerbotAI* botAI)
 
 bool ProfessionMgr::IsReserved(PlayerbotAI* botAI, uint32 itemId)
 {
+    auto const& demand = botAI->rpgInfo.MaterialDemand;
+    if (sPlayerbotAIConfig.EnableProfessionLoop && demand.ItemId == itemId &&
+        GetMSTimeDiffToNow(demand.Started) < MATERIAL_DEMAND_DURATION)
+        return true;
     ProfessionWork const& work = botAI->rpgInfo.Profession;
     return work.Phase != ProfessionPhase::Done && (work.Reserved.contains(itemId) || work.Products.contains(itemId));
 }
@@ -664,6 +784,74 @@ std::optional<ProfessionDestination> ProfessionMgr::FindNearest(
     return result;
 }
 
+Trainer::Spell const* ProfessionMgr::SelectTrainingSpell(Player* bot, Trainer::Trainer const* trainer, uint32 budget)
+{
+    if (!trainer || trainer->GetTrainerType() != Trainer::Type::Tradeskill || !trainer->IsTrainerValidForPlayer(bot))
+        return nullptr;
+
+    Trainer::Spell const* best = nullptr;
+    bool bestRank = false;
+    for (Trainer::Spell const& spell : trainer->GetSpells())
+    {
+        if (spell.MoneyCost > budget || spell.ReqLevel > bot->GetLevel())
+            continue;
+        uint32 const skill = PlayerbotFactory::GetTrainerSpellTradeSkill(&spell);
+        if (!skill || !ProfessionTraining::WithinCap(spell, skill, sPlayerbotAIConfig.ProfessionMaxSkill))
+            continue;
+        uint32 const rank = ProfessionTraining::RankCap(spell.SpellId, skill);
+        bool const secondary = skill == SKILL_COOKING || skill == SKILL_FIRST_AID || skill == SKILL_FISHING;
+        if (!bot->HasSkill(skill) && !(secondary && rank))
+            continue;
+        bool const rankUpgrade = rank > bot->GetPureMaxSkillValue(skill);
+        if ((rank && !rankUpgrade) || !trainer->CanTeachSpell(bot, &spell))
+            continue;
+        if (!best || (rankUpgrade && !bestRank) || (rankUpgrade == bestRank && spell.MoneyCost < best->MoneyCost))
+        {
+            best = &spell;
+            bestRank = rankUpgrade;
+        }
+    }
+    return best;
+}
+
+std::optional<ProfessionDestination> ProfessionMgr::FindTrainer(Player* bot, uint32 budget) const
+{
+    auto const candidates = _trainersByMap.find(bot->GetMapId());
+    if (candidates == _trainersByMap.end())
+        return std::nullopt;
+
+    std::optional<ProfessionDestination> best;
+    float distance = MAX_TRAINER_TRAVEL_DISTANCE;
+    bool bestRank = false;
+    std::unordered_map<uint32, Trainer::Spell const*> spells;
+    for (ProfessionDestination const& candidate : candidates->second)
+    {
+        float const candidateDistance = bot->GetExactDist(candidate.Position);
+        if (candidateDistance >= MAX_TRAINER_TRAVEL_DISTANCE || (bestRank && candidateDistance >= distance))
+            continue;
+        FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(candidate.Faction);
+        FactionTemplateEntry const* botFaction = bot->GetFactionTemplateEntry();
+        if (candidate.Faction && (!faction || !botFaction || faction->IsHostileTo(*botFaction) ||
+                                  botFaction->IsHostileTo(*faction)))
+            continue;
+        auto const [itr, inserted] = spells.try_emplace(candidate.Entry, nullptr);
+        if (inserted)
+            itr->second = SelectTrainingSpell(bot, sObjectMgr->GetTrainer(candidate.Entry), budget);
+        Trainer::Spell const* spell = itr->second;
+        if (!spell)
+            continue;
+        uint32 const skill = PlayerbotFactory::GetTrainerSpellTradeSkill(spell);
+        bool const rank = ProfessionTraining::RankCap(spell->SpellId, skill) > bot->GetPureMaxSkillValue(skill);
+        if (!best || (rank && !bestRank) || (rank == bestRank && candidateDistance < distance))
+        {
+            best = candidate;
+            distance = candidateDistance;
+            bestRank = rank;
+        }
+    }
+    return best;
+}
+
 std::optional<ProfessionDestination> ProfessionMgr::FindVendor(Player* bot, uint32 itemId) const
 {
     if (!itemId)
@@ -710,7 +898,7 @@ std::optional<ProfessionDestination> ProfessionMgr::FindFocus(Player* bot, uint3
     return itr == _focusesByType.end() ? std::nullopt : FindNearest(bot, itr->second);
 }
 
-bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
+bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction, bool skillUpOnly) const
 {
     Player* bot = botAI->GetBot();
     ProfessionWork& work = botAI->rpgInfo.Profession;
@@ -765,7 +953,7 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
         auctioneer ? AuctionHouseMgr::GetAuctionHouseEntryFromFactionTemplate(auctioneer->Faction) : nullptr;
     if (allowAuction)
     {
-        if (!house || collectedItems.empty() || !FindMailbox(bot))
+        if (!house || !FindMailbox(bot))
             return false;
         std::lock_guard<std::mutex> lock(_auctionMutex);
         auto const market = _reagentAuctions.find(house->houseId);
@@ -790,31 +978,42 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
     time_t const now = GameTime::GetGameTime().count();
     auto buyReagent = [&](PlanningInventory& trial, uint32 itemId, uint32 count)
     {
-        if (!allowAuction || trial.Orders.size() == MAX_REAGENT_ORDERS)
+        if (!allowAuction || trial.Orders.size() >= MAX_REAGENT_ORDERS ||
+            trial.AuctionCost >= auctionBudget || trial.PurchaseCost >= budget)
             return false;
         auto const [offers, inserted] = reagentOffers.try_emplace(itemId);
         if (inserted)
             offers->second = GetReagentAuctions(house->houseId, itemId);
         uint32 const price = itemPrice(itemId);
-        for (ProfessionAuctionOffer const& offer : offers->second)
+        uint64 const remaining = std::min<uint64>(auctionBudget - trial.AuctionCost, budget - trial.PurchaseCost);
+        std::vector<ProfessionPlanning::Lot> lots;
+        for (uint32 index = 0; index < offers->second.size(); ++index)
         {
-            if (offer.Buyout > auctionBudget - trial.AuctionCost || trial.PurchaseCost + offer.Buyout > budget)
+            ProfessionAuctionOffer const& offer = offers->second[index];
+            if (offer.Buyout > remaining)
                 break;
-            if (offer.Count < count || offer.Count > 2 * uint64(count) || offer.Buyout > uint64(price) * offer.Count ||
-                !CanBuyFrom(bot, offer, now) ||
+            if (offer.Buyout > uint64(price) * offer.Count || !CanBuyFrom(bot, offer, now) ||
                 std::any_of(trial.Orders.begin(), trial.Orders.end(),
                             [&](ProfessionAuctionOffer const& order) { return offer.AuctionId == order.AuctionId; }))
                 continue;
-            trial.Orders.push_back(offer);
-            trial.AuctionCost += offer.Buyout;
-            trial.PurchaseCost += offer.Buyout;
-            uint32 const surplus = offer.Count - count;
-            trial.Available[itemId] += surplus;
-            trial.Generated[itemId] += surplus;
-            return true;
+            lots.push_back({index, offer.Count, offer.Buyout});
         }
-        return false;
+        auto basket = ProfessionPlanning::SelectReagentBasket(
+            std::move(lots), count, MAX_REAGENT_ORDERS - trial.Orders.size(), remaining);
+        if (!basket)
+            return false;
+        for (uint32 index : basket->Indices)
+            trial.Orders.push_back(offers->second[index]);
+        trial.AuctionCost += static_cast<uint32>(basket->Cost);
+        trial.PurchaseCost += basket->Cost;
+        uint32 const surplus = static_cast<uint32>(basket->Count - count);
+        trial.Available[itemId] += surplus;
+        trial.Generated[itemId] += surplus;
+        return true;
     };
+    uint32 demandScore = 0;
+    uint32 demandItem = 0;
+    uint32 demandCount = 0;
     uint32 bestScore = 0;
     double bestUnitCost = 0.0;
     double bestUnitProfit = 0.0;
@@ -836,13 +1035,21 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
     {
         ProfessionRecipe const& recipe = *knownRecipes[(work.RecipeCursor + index) % knownRecipes.size()];
         ItemTemplate const* output = sObjectMgr->GetItemTemplate(recipe.ItemId);
-        if (!output || bot->GetPureSkillValue(recipe.SkillId) < recipe.RequiredSkill ||
+        if (!output || recipe.RequiredSkill > sPlayerbotAIConfig.ProfessionMaxSkill ||
+            bot->GetPureSkillValue(recipe.SkillId) < recipe.RequiredSkill ||
             bot->GetSpellHistory()->HasCooldown(recipe.SpellId) || !hasFocus(recipe.Focus) ||
             (ItemUsageValue::IsProfessionTool(bot, output) && bot->HasItemCount(recipe.ItemId, 1)))
             continue;
 
-        bool const skillUp = bot->GetPureSkillValue(recipe.SkillId) < bot->GetPureMaxSkillValue(recipe.SkillId) &&
-                             ItemUsageValue::SpellGivesSkillUp(recipe.SpellId, bot);
+        uint32 const skill = bot->GetPureSkillValue(recipe.SkillId);
+        uint32 const skillCap = std::min<uint32>(bot->GetPureMaxSkillValue(recipe.SkillId),
+                                                 sPlayerbotAIConfig.ProfessionMaxSkill);
+        bool const canGain = ItemUsageValue::SpellGivesSkillUp(recipe.SpellId, bot);
+        if (skill >= skillCap && bot->GetPureMaxSkillValue(recipe.SkillId) > skillCap && canGain)
+            continue;
+        bool const skillUp = skill < skillCap && canGain;
+        if (skillUpOnly && !skillUp)
+            continue;
         bool const auctionable = output->Bonding != BIND_WHEN_PICKED_UP && output->Bonding != BIND_QUEST_ITEM &&
                                  !output->Duration && !output->HasFlag(ITEM_FLAG_CONJURED) &&
                                  !output->HasFlag(ITEM_FLAG_IS_BOUND_TO_ACCOUNT);
@@ -855,13 +1062,18 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
                      usage == ITEM_USAGE_SKILL || usage == ITEM_USAGE_QUEST;
         }
         uint32 const score = skillUp ? 3 : useful ? 2 : auctionable ? 1 : 0;
-        if (!score || score < bestScore || (!useful && !auctionable))
+        if (!score || score < bestScore || (!skillUp && !useful && !auctionable))
             continue;
 
         uint32 expansionsLeft = MAX_RECIPE_EXPANSIONS;
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(recipe.SpellId);
-        bool const singleCast = (useful && !auctionable) || (spellInfo && spellInfo->GetRecoveryTime());
-        uint32 maximumBatch = (singleCast || allowAuction) ? 1 : sPlayerbotAIConfig.ProfessionLoopBatchSize;
+        bool const singleCast = !auctionable || (spellInfo && spellInfo->GetRecoveryTime());
+        bool const hasCollectedInput =
+            std::any_of(recipe.Reagents.begin(), recipe.Reagents.end(), [&](auto const& reagent)
+                        { return collectedItems.contains(reagent.first) && inventory.Available[reagent.first]; });
+        uint32 maximumBatch = (singleCast || allowAuction || (skillUp && !hasCollectedInput))
+                                  ? 1
+                                  : sPlayerbotAIConfig.ProfessionLoopBatchSize;
         if (score == 1)
         {
             if (!canPost)
@@ -883,6 +1095,22 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
             if (owned >= uint32(output->MaxCount))
                 continue;
             maximumBatch = std::min(maximumBatch, (uint32(output->MaxCount) - owned) / recipe.OutputCount);
+        }
+        // Only a real, usable one-cast recipe can nominate an outdoor material.
+        // Keep ordinary gathering as the fallback; never target speculative sale stock.
+        if (!allowAuction && maximumBatch && score >= 2 && score > demandScore)
+        {
+            for (auto const& [itemId, count] : recipe.Reagents)
+            {
+                if (inventory.Available[itemId] >= count || questItems.contains(itemId) ||
+                    _vendorsByItem.contains(itemId) || IsReservedRaidRewardItem(bot, itemId) ||
+                    !sGatherNodeMgr.CanGatherMaterial(bot, itemId))
+                    continue;
+                demandScore = score;
+                demandItem = itemId;
+                demandCount = count;
+                break;
+            }
         }
         for (uint32 batch = maximumBatch; batch; --batch)
         {
@@ -945,6 +1173,7 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
                 {
                     ProfessionRecipe const& producer = _recipes.at(spellId);
                     if (!bot->HasSpell(spellId) || bot->GetSpellHistory()->HasCooldown(spellId) ||
+                        producer.RequiredSkill > sPlayerbotAIConfig.ProfessionMaxSkill ||
                         bot->GetPureSkillValue(producer.SkillId) < producer.RequiredSkill || !hasFocus(producer.Focus))
                         continue;
                     if (++choices > MAX_PRODUCER_CHOICES)
@@ -986,7 +1215,8 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
                     possible = false;
                     break;
                 }
-            if (!possible || !trial.UsesCollectedMaterial || (allowAuction && trial.Orders.empty()))
+            if (!possible || !ProfessionProgression::EligibleMaterials(trial.UsesCollectedMaterial, skillUp, batch) ||
+                (allowAuction && trial.Orders.empty()))
                 continue;
             double const cost = static_cast<double>(trial.MaterialCost) + trial.PurchaseCost;
             double const unitCost = cost / batch;
@@ -1009,12 +1239,26 @@ bool ProfessionMgr::BuildPlan(PlayerbotAI* botAI, bool allowAuction) const
             bestUnitCost = unitCost;
             bestUnitProfit = unitProfit;
             bestPlan = std::move(trial);
-            bestCraft = {recipe.SpellId, recipe.ItemId, batch};
+            bestCraft = {recipe.SpellId, recipe.ItemId, batch, skillUp};
         }
     }
     work.RecipeCursor = (work.RecipeCursor + candidateCount) % knownRecipes.size();
     if (!bestScore)
+    {
+        if (!allowAuction)
+            GetGatherMaterial(botAI);
+        if (!allowAuction && demandItem)
+        {
+            auto& demand = botAI->rpgInfo.MaterialDemand;
+            if (demand.ItemId != demandItem || demand.TargetCount != demandCount)
+            {
+                demand = {demandItem, demandCount, getMSTime()};
+                RecordOutcome(ProfessionOutcome::Demand);
+            }
+        }
         return false;
+    }
+    botAI->rpgInfo.MaterialDemand = {};
     work.Refinements = std::move(bestPlan.Refinements);
     work.Supplies = std::move(bestPlan.Supplies);
     work.Reserved = std::move(bestPlan.Reserved);

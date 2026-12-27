@@ -19,6 +19,8 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
+#include "ProfessionProgressionPolicy.h"
 #include "Playerbots.h"
 #include "Random.h"
 #include "SharedDefines.h"
@@ -67,6 +69,8 @@ void GatherNodeMgr::Load()
 {
     _nodeCells.clear();
     _nodes.clear();
+    _materialsByLoot.clear();
+    _skillsByMaterial.clear();
     uint32 oldMSTime = getMSTime();
     uint32 count = 0;
 
@@ -84,6 +88,18 @@ void GatherNodeMgr::Load()
         do
         {
             openLootIds.insert((*result)[0].Get<uint32>());
+        } while (result->NextRow());
+    }
+
+    // Direct non-quest loot only. Reference loot and conditional drops keep
+    // their existing normal gathering behaviour; this is merely a preference.
+    if (QueryResult result = WorldDatabase.Query(
+            "SELECT DISTINCT Entry, Item FROM gameobject_loot_template WHERE QuestRequired = 0 "
+            "AND `Reference` = 0 AND Item <> 0"))
+    {
+        do
+        {
+            _materialsByLoot[(*result)[0].Get<uint32>()].insert((*result)[1].Get<uint32>());
         } while (result->NextRow());
     }
 
@@ -118,6 +134,16 @@ void GatherNodeMgr::Load()
         node.pos = WorldPosition(goData.mapid, goData.posX, goData.posY, goData.posZ);
         node.skillId = skillId;
         node.reqSkillValue = reqSkillValue;
+        node.lootId = goInfo->GetLootId();
+        auto const materials = _materialsByLoot.find(node.lootId);
+        if (materials != _materialsByLoot.end())
+            for (uint32 itemId : materials->second)
+            {
+                auto& skills = _skillsByMaterial[itemId];
+                auto const [itr, inserted] = skills.try_emplace(skillId, reqSkillValue);
+                if (!inserted)
+                    itr->second = std::min(itr->second, reqSkillValue);
+            }
         auto zoneItr = dbZoneIds.find(spawnId);
         uint32 zoneId = zoneItr != dbZoneIds.end()
                             ? zoneItr->second
@@ -157,6 +183,23 @@ std::vector<GatherNodeSpawn> const* GatherNodeMgr::GetZoneNodes(uint32 mapId, ui
     return zoneItr != mapItr->second.end() ? &zoneItr->second : nullptr;
 }
 
+bool GatherNodeMgr::CanGatherMaterial(Player* bot, uint32 itemId) const
+{
+    auto const skills = _skillsByMaterial.find(itemId);
+    if (skills == _skillsByMaterial.end())
+        return false;
+    return std::any_of(skills->second.begin(), skills->second.end(),
+                       [&](auto const& skill) { return bot->GetSkillValue(skill.first) >= skill.second; });
+}
+
+bool GatherNodeMgr::ProvidesMaterial(GatherNodeSpawn const& node, uint32 itemId) const
+{
+    if (!itemId)
+        return true;
+    auto const materials = _materialsByLoot.find(node.lootId);
+    return materials != _materialsByLoot.end() && materials->second.contains(itemId);
+}
+
 bool GatherNodeMgr::HasUsableNodes(Player* bot)
 {
     std::vector<GatherNodeSpawn> const* nodes = GetZoneNodes(bot->GetMapId(), bot->GetZoneId());
@@ -174,7 +217,8 @@ bool GatherNodeMgr::HasUsableNodes(Player* bot)
     return false;
 }
 
-GatherNodeSpawn const* GatherNodeMgr::GetNextNode(Player* bot, std::unordered_set<ObjectGuid::LowType> const& visited)
+GatherNodeSpawn const* GatherNodeMgr::GetNextNode(Player* bot, std::unordered_set<ObjectGuid::LowType> const& visited,
+                                                    uint32 material)
 {
     std::vector<GatherNodeSpawn> const* nodes = GetZoneNodes(bot->GetMapId(), bot->GetZoneId());
     if (!nodes)
@@ -188,9 +232,10 @@ GatherNodeSpawn const* GatherNodeMgr::GetNextNode(Player* bot, std::unordered_se
     WorldPosition botPos(bot);
 
     std::vector<std::pair<float, GatherNodeSpawn const*>> candidates;
+    uint32 bestPriority = 0;
     for (GatherNodeSpawn const& node : *nodes)
     {
-        if (visited.contains(node.spawnId) || !IsUsable(botAI, bot, node))
+        if (visited.contains(node.spawnId) || !IsUsable(botAI, bot, node) || !ProvidesMaterial(node, material))
             continue;
 
         // Don't route to spawn points we can already see to be empty.
@@ -199,6 +244,18 @@ GatherNodeSpawn const* GatherNodeMgr::GetNextNode(Player* bot, std::unordered_se
         if (IsVerifiablyDown(map, node.pos, node.spawnId))
             continue;
 
+        uint32 const priority = sPlayerbotAIConfig.EnableProfessionLoop
+                                    ? ProfessionProgression::GatherPriority(
+                                          bot->GetPureSkillValue(node.skillId), bot->GetPureMaxSkillValue(node.skillId),
+                                          node.reqSkillValue, sPlayerbotAIConfig.ProfessionMaxSkill)
+                                    : 0;
+        if (priority < bestPriority)
+            continue;
+        if (priority > bestPriority)
+        {
+            candidates.clear();
+            bestPriority = priority;
+        }
         candidates.push_back({botPos.sqDistance(node.pos), &node});
     }
 
@@ -233,7 +290,7 @@ bool GatherNodeMgr::IsVerifiablyDown(Map* map, WorldPosition const& pos, ObjectG
 
 GatherNodeSpawn const* GatherNodeMgr::GetNearestLiveNode(Player* bot,
                                                          std::unordered_set<ObjectGuid::LowType> const& visited,
-                                                         float radius)
+                                                         float radius, uint32 material)
 {
     if (!std::isfinite(radius) || radius < 0.0f)
         return nullptr;
@@ -249,6 +306,7 @@ GatherNodeSpawn const* GatherNodeMgr::GetNearestLiveNode(Player* bot,
     WorldPosition botPos(bot);
     GatherNodeSpawn const* nearest = nullptr;
     float nearestDistSq = radius * radius;
+    uint32 bestPriority = 0;
     int32 const minX = GatherCell(bot->GetPositionX() - radius);
     int32 const minY = GatherCell(bot->GetPositionY() - radius);
     int32 const maxX = GatherCell(bot->GetPositionX() + radius);
@@ -263,10 +321,10 @@ GatherNodeSpawn const* GatherNodeMgr::GetNearestLiveNode(Player* bot,
         for (GatherNodeSpawn const* node : cell->second)
         {
             float distSq = botPos.sqDistance(node->pos);
-            if (distSq > nearestDistSq)
+            if (distSq > radius * radius || (!sPlayerbotAIConfig.EnableProfessionLoop && distSq > nearestDistSq))
                 continue;
 
-            if (visited.contains(node->spawnId) || !IsUsable(botAI, bot, *node))
+            if (visited.contains(node->spawnId) || !IsUsable(botAI, bot, *node) || !ProvidesMaterial(*node, material))
                 continue;
 
             if (!map->IsGridLoaded(node->pos.GetPositionX(), node->pos.GetPositionY()))
@@ -275,6 +333,15 @@ GatherNodeSpawn const* GatherNodeMgr::GetNearestLiveNode(Player* bot,
             if (!FindLiveNode(map, node->spawnId))
                 continue;
 
+            uint32 const priority = sPlayerbotAIConfig.EnableProfessionLoop
+                                        ? ProfessionProgression::GatherPriority(
+                                              bot->GetPureSkillValue(node->skillId),
+                                              bot->GetPureMaxSkillValue(node->skillId), node->reqSkillValue,
+                                              sPlayerbotAIConfig.ProfessionMaxSkill)
+                                        : 0;
+            if (priority < bestPriority || (priority == bestPriority && distSq > nearestDistSq))
+                continue;
+            bestPriority = priority;
             nearest = node;
             nearestDistSq = distSq;
         }

@@ -45,6 +45,20 @@ private:
     bool FinishMail();
 };
 
+class ProfessionLearnAction : public ProfessionAction
+{
+public:
+    ProfessionLearnAction(PlayerbotAI* botAI) : ProfessionAction(botAI, "profession learn", ProfessionPhase::Learn) {}
+    bool Execute(Event event) override;
+};
+
+class ProfessionTrainAction : public ProfessionAction
+{
+public:
+    ProfessionTrainAction(PlayerbotAI* botAI) : ProfessionAction(botAI, "profession train", ProfessionPhase::Train) {}
+    bool Execute(Event event) override;
+};
+
 class ProfessionPlanAction : public ProfessionAction
 {
 public:

@@ -25,6 +25,11 @@
 class Player;
 class PlayerbotAI;
 class Item;
+namespace Trainer
+{
+class Trainer;
+struct Spell;
+}
 struct ItemTemplate;
 struct AuctionEntry;
 struct AuctionHouseEntry;
@@ -33,6 +38,8 @@ struct AuctionHouseEntry;
 enum class ProfessionPhase : uint8
 {
     Mail,
+    Learn,
+    Train,
     Sell,
     Plan,
     Refine,
@@ -57,6 +64,7 @@ struct ProfessionStep
     uint32 SpellId = 0;
     uint32 ItemId = 0;
     uint32 Count = 0;
+    bool SkillUp = false;
 };
 
 struct AuctionSaleOpportunity
@@ -96,6 +104,7 @@ struct ProfessionWork
     std::map<uint32, uint32> Reserved;
     std::map<uint32, uint32> Products;
     std::vector<ObjectGuid> AuctionItems;
+    std::vector<ObjectGuid> RecipeItems;
     std::vector<uint32> AuctionMail;
     std::unordered_map<ObjectGuid, AuctionSaleOpportunity> AuctionSales;
     std::vector<ProfessionAuctionOffer> AuctionOrders;
@@ -103,6 +112,10 @@ struct ProfessionWork
     std::optional<ProfessionDestination> Destination;
     ObjectGuid PendingItem;
     uint32 PendingInput = 0;
+    uint32 PendingRecipe = 0;
+    uint32 TrainingCount = 0;
+    uint32 TrainingStarted = 0;
+    uint32 BeforeSkill = 0;
     uint32 PendingOutput = 0;
     uint32 BeforeCount = 0;
     uint32 Attempts = 0;
@@ -120,9 +133,31 @@ struct ProfessionWork
     bool AuctionsPrepared = false;
     bool AuctionItemChecked = false;
     bool MailPrepared = false;
+    bool RecipesPrepared = false;
+    bool EarlyLearn = false;
     bool ShoppingForGear = false;
     bool PurchaseAttempted = false;
     bool PurchaseComplete = false;
+};
+
+enum class ProfessionOutcome : uint8
+{
+    Buyout,
+    PurchasedUnits,
+    ListedUnits,
+    AuctionSale,
+    VendorUnits,
+    CraftedUnits,
+    RefinedUnits,
+    Demand,
+    DemandSatisfied,
+    Failure,
+    RecipesLearned,
+    RecipeFailures,
+    TrainerSpells,
+    SkillGains,
+    GatherSkillGains,
+    Count
 };
 
 struct ProfessionRecipe
@@ -133,6 +168,7 @@ struct ProfessionRecipe
     uint32 OutputCount = 1;
     uint32 RequiredSkill = 0;
     uint32 Focus = 0;
+    uint32 TargetItemId = 0;
     std::vector<std::pair<uint32, uint32>> Reagents;
 };
 
@@ -151,8 +187,10 @@ public:
     ProfessionRecipe const* GetRecipe(uint32 spellId) const;
     bool CanStart(PlayerbotAI* botAI) const;
     void Start(PlayerbotAI* botAI) const;
-    bool BuildPlan(PlayerbotAI* botAI, bool allowAuction = false) const;
+    bool BuildPlan(PlayerbotAI* botAI, bool allowAuction = false, bool skillUpOnly = false) const;
     static void Finish(PlayerbotAI* botAI);
+    static void RecordOutcome(ProfessionOutcome outcome, uint32 count = 1);
+    static uint32 GetGatherMaterial(PlayerbotAI* botAI);
     static bool IsReserved(PlayerbotAI* botAI, uint32 itemId);
     static bool CanRun(PlayerbotAI* botAI);
     static bool CanAuction(Item const* item);
@@ -174,6 +212,8 @@ public:
     static bool IsGearUpgrade(PlayerbotAI* botAI, ProfessionAuctionOffer const& offer);
     std::optional<ProfessionAuctionOffer> FindGearAuction(PlayerbotAI* botAI, AuctionHouseEntry const* house) const;
 
+    std::optional<ProfessionDestination> FindTrainer(Player* bot, uint32 budget) const;
+    static Trainer::Spell const* SelectTrainingSpell(Player* bot, Trainer::Trainer const* trainer, uint32 budget);
     std::optional<ProfessionDestination> FindVendor(Player* bot, uint32 itemId = 0) const;
     std::optional<ProfessionDestination> FindAuctioneer(Player* bot) const;
     std::optional<ProfessionDestination> FindMailbox(Player* bot) const;
@@ -211,6 +251,7 @@ private:
     std::unordered_map<uint32, std::vector<uint32>> _vendorsByItem;
     DestinationIndex _creaturesByEntry;
     DestinationIndex _vendorsByMap;
+    DestinationIndex _trainersByMap;
     DestinationIndex _auctioneersByMap;
     DestinationIndex _mailboxesByMap;
     DestinationIndex _focusesByType;

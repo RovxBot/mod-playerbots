@@ -95,6 +95,7 @@ void NewRpgInfo::Reset()
 {
     uint64 const generation = Profession.Generation + 1;
     Profession = ProfessionWork{};
+    MaterialDemand = {};
     Profession.Generation = generation;
     data = Idle{};
     startT = getMSTime();

@@ -34,6 +34,8 @@ class TriggerContext : public NamedObjectContext<Trigger>
 public:
     TriggerContext()
     {
+        creators["profession learn"] = &TriggerContext::profession_learn;
+        creators["profession train"] = &TriggerContext::profession_train;
         creators["profession mail"] = &TriggerContext::profession_mail;
         creators["profession sell"] = &TriggerContext::profession_sell;
         creators["profession plan"] = &TriggerContext::profession_plan;
@@ -463,6 +465,14 @@ private:
     static Trigger* rpg_use(PlayerbotAI* botAI) { return new RpgUseTrigger(botAI); }
     static Trigger* rpg_spell(PlayerbotAI* botAI) { return new RpgUseTrigger(botAI); }
     static Trigger* rpg_craft(PlayerbotAI* botAI) { return new RpgCraftTrigger(botAI); }
+    static Trigger* profession_learn(PlayerbotAI* botAI)
+    {
+        return new ProfessionPhaseTrigger(botAI, "profession learn", ProfessionPhase::Learn);
+    }
+    static Trigger* profession_train(PlayerbotAI* botAI)
+    {
+        return new ProfessionPhaseTrigger(botAI, "profession train", ProfessionPhase::Train);
+    }
     static Trigger* profession_mail(PlayerbotAI* botAI)
     {
         return new ProfessionPhaseTrigger(botAI, "profession mail", ProfessionPhase::Mail);

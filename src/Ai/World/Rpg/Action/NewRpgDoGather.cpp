@@ -48,9 +48,18 @@ void NewRpgDoGatherAction::ClearLootTargetForNode(ObjectGuid::LowType spawnId)
 void NewRpgDoGatherAction::AbandonNode(NewRpgInfo::DoGather& data, bool markVisited)
 {
     ClearLootTargetForNode(data.nodeSpawnId);
+    if (data.gatherSkill)
+    {
+        uint32 const value = bot->GetPureSkillValue(data.gatherSkill);
+        if (value > data.beforeGatherSkill)
+            ProfessionMgr::RecordOutcome(ProfessionOutcome::GatherSkillGains, value - data.beforeGatherSkill);
+    }
+    data.gatherSkill = 0;
+    data.beforeGatherSkill = 0;
     if (markVisited)
         data.visited.insert(data.nodeSpawnId);
     data.nodeSpawnId = 0;
+    data.preferredMaterial = 0;
     data.lastReach = 0;
 }
 
@@ -116,7 +125,11 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
     if (runPeriodicChecks && data.nodeSpawnId)
     {
         float distToTarget = bot->GetExactDist(data.nodePos);
-        GatherNodeSpawn const* live = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance);
+        uint32 const demand = ProfessionMgr::GetGatherMaterial(botAI);
+        if (data.preferredMaterial != demand)
+            data.preferredMaterial = 0;
+        GatherNodeSpawn const* live =
+            sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance, data.preferredMaterial);
         if (live && live->spawnId != data.nodeSpawnId && live->spawnId != data.lastSwitchedFrom)
         {
             float distToLive = bot->GetExactDist(live->pos);
@@ -128,6 +141,8 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
                 data.lastSwitchedFrom = data.nodeSpawnId;
                 data.nodeSpawnId = live->spawnId;
                 data.nodePos = live->pos;
+                data.gatherSkill = live->skillId;
+                data.beforeGatherSkill = bot->GetPureSkillValue(live->skillId);
                 data.lastReach = 0;
                 return true;
             }
@@ -141,7 +156,17 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         data.lastSwitchedFrom = 0;
 
         // Prefer a node we can already see to be up over an unverified pick.
-        GatherNodeSpawn const* node = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance);
+        uint32 const demand = ProfessionMgr::GetGatherMaterial(botAI);
+        GatherNodeSpawn const* node = nullptr;
+        if (demand)
+        {
+            node = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance, demand);
+            if (!node)
+                node = sGatherNodeMgr.GetNextNode(bot, data.visited, demand);
+        }
+        data.preferredMaterial = node ? demand : 0;
+        if (!node)
+            node = sGatherNodeMgr.GetNearestLiveNode(bot, data.visited, nodeSwitchDistance);
         if (!node)
             node = sGatherNodeMgr.GetNextNode(bot, data.visited);
         if (!node)
@@ -152,6 +177,8 @@ bool NewRpgDoGatherAction::Execute(Event /*event*/)
         }
         data.nodeSpawnId = node->spawnId;
         data.nodePos = node->pos;
+        data.gatherSkill = node->skillId;
+        data.beforeGatherSkill = bot->GetPureSkillValue(node->skillId);
         data.lastReach = 0;
         return true;
     }

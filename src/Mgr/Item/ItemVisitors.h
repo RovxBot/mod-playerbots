@@ -479,6 +479,8 @@ public:
                     return skill == SKILL_ENCHANTING;
                 case ITEM_SUBCLASS_FISHING_MANUAL:
                     return skill == SKILL_FISHING;
+                case ITEM_SUBCLASS_JEWELCRAFTING_RECIPE:
+                    return skill == SKILL_JEWELCRAFTING;
             }
         }
 

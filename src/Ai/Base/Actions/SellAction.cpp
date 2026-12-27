@@ -16,6 +16,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionMgr.h"
+#include "RecipeUsage.h"
 #include "TierTokenAction.h"
 
 class SellItemsVisitor : public IterateItemsVisitor
@@ -198,15 +199,13 @@ void SellAction::Sell(Item* item, bool force)
     uint32 itemId = item->GetEntry();
     ItemTemplate const* proto = item->GetTemplate();
 
-    if (!force && proto->Class == ITEM_CLASS_RECIPE && proto->RequiredSkill && bot->HasSkill(proto->RequiredSkill) &&
-        !bot->HasSpell(proto->Spells[2].SpellId))
-        return;
-
     if (!force && (ItemUsageValue::IsProfessionTool(bot, proto) || ProfessionMgr::IsReserved(botAI, itemId) ||
                    IsReservedRaidRewardItem(bot, itemId)))
         return;
 
     uint32 keepRequirement = force ? 0 : GetQuestItemRequirement(itemId);
+    if (!force && RecipeUsage::KeepOne(RecipeUsage::Classify(bot, proto)))
+        keepRequirement = std::max(keepRequirement, 1u);
 
     if (!force && (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC ||
         proto->Class == ITEM_CLASS_REAGENT))
@@ -246,6 +245,7 @@ void SellAction::Sell(Item* item, bool force)
         ObjectGuid itemguid = item->GetGUID();
 
         uint32 botMoney = bot->GetMoney();
+        uint32 const before = item->GetCount();
 
         WorldPacket p(CMSG_SELL_ITEM);
         p << vendorguid << itemguid << countToSell;
@@ -253,6 +253,13 @@ void SellAction::Sell(Item* item, bool force)
         WorldPackets::Item::SellItem nicePacket(std::move(p));
         nicePacket.Read();
         bot->GetSession()->HandleSellItemOpcode(nicePacket);
+        if (botAI->rpgInfo.Profession.Phase == ProfessionPhase::Sell)
+        {
+            Item* remainingItem = bot->GetItemByGuid(itemguid);
+            uint32 const remaining = remainingItem ? remainingItem->GetCount() : 0;
+            if (remaining < before)
+                ProfessionMgr::RecordOutcome(ProfessionOutcome::VendorUnits, before - remaining);
+        }
 
         if (botAI->HasCheat(BotCheatMask::gold))
         {

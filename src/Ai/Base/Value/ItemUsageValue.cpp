@@ -5,6 +5,7 @@
  */
 
 #include "ItemUsageValue.h"
+#include "RecipeUsage.h"
 
 #include <unordered_set>
 
@@ -47,9 +48,19 @@ ItemUsage ItemUsageValue::Calculate()
     constexpr uint32 ITEM_SIMPLE_WOOD = 4470;
     bool const isCookingReagent = itemId == ITEM_SIMPLE_WOOD && botAI->HasSkill(SKILL_COOKING);
 
+    if (proto->Class == ITEM_CLASS_RECIPE)
+    {
+        auto const state = RecipeUsage::Classify(bot, proto);
+        uint32 const count = bot->GetItemCount(itemId);
+        if (state == RecipeUsage::State::LearnNow && !count)
+            return ITEM_USAGE_SKILL;
+        if (RecipeUsage::KeepOne(state) && count <= 1)
+            return ITEM_USAGE_KEEP;
+    }
+
     if (IsRealPlayer(botAI->GetMaster()))
     {
-        if (isCookingReagent || IsItemUsefulForSkill(proto))
+        if (isCookingReagent || (proto->Class != ITEM_CLASS_RECIPE && IsItemUsefulForSkill(proto)))
             return ITEM_USAGE_SKILL;
 
         if ((proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC ||
@@ -68,13 +79,6 @@ ItemUsage ItemUsageValue::Calculate()
         else if (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC ||
                  proto->Class == ITEM_CLASS_REAGENT)
             needItem = IsItemNeededForUsefullSpell(proto, lowBagSpace);
-        else if (proto->Class == ITEM_CLASS_RECIPE)
-        {
-            if (bot->HasSpell(proto->Spells[2].SpellId))
-                needItem = false;
-            else
-                needItem = bot->CanUseItem(proto) == EQUIP_ERR_OK;
-        }
 
         if (needItem)
         {
@@ -821,32 +825,7 @@ bool ItemUsageValue::IsItemUsefulForSkill(ItemTemplate const* proto)
             return false;
         }
         case ITEM_CLASS_RECIPE:
-        {
-            if (bot->HasSpell(proto->Spells[2].SpellId))
-                break;
-
-            switch (proto->SubClass)
-            {
-                case ITEM_SUBCLASS_LEATHERWORKING_PATTERN:
-                    return botAI->HasSkill(SKILL_LEATHERWORKING);
-                case ITEM_SUBCLASS_TAILORING_PATTERN:
-                    return botAI->HasSkill(SKILL_TAILORING);
-                case ITEM_SUBCLASS_ENGINEERING_SCHEMATIC:
-                    return botAI->HasSkill(SKILL_ENGINEERING);
-                case ITEM_SUBCLASS_BLACKSMITHING:
-                    return botAI->HasSkill(SKILL_BLACKSMITHING);
-                case ITEM_SUBCLASS_COOKING_RECIPE:
-                    return botAI->HasSkill(SKILL_COOKING);
-                case ITEM_SUBCLASS_ALCHEMY_RECIPE:
-                    return botAI->HasSkill(SKILL_ALCHEMY);
-                case ITEM_SUBCLASS_FIRST_AID_MANUAL:
-                    return botAI->HasSkill(SKILL_FIRST_AID);
-                case ITEM_SUBCLASS_ENCHANTING_FORMULA:
-                    return botAI->HasSkill(SKILL_ENCHANTING);
-                case ITEM_SUBCLASS_FISHING_MANUAL:
-                    return botAI->HasSkill(SKILL_FISHING);
-            }
-        }
+            return RecipeUsage::KeepOne(RecipeUsage::Classify(bot, proto));
     }
 
     return false;
@@ -903,10 +882,13 @@ bool ItemUsageValue::IsItemNeededForUsefullSpell(ItemTemplate const* proto, bool
         if (spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
             return true;
 
-        if (SpellGivesSkillUp(spellId, bot))
+        ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(spellId);
+        if (SpellGivesSkillUp(spellId, bot) &&
+            (!recipe || bot->GetPureSkillValue(recipe->SkillId) <
+                            std::min<uint32>(bot->GetPureMaxSkillValue(recipe->SkillId),
+                                             sPlayerbotAIConfig.ProfessionMaxSkill)))
             return true;
-
-        uint32 newItemId = spellInfo->Effects[EFFECT_0].ItemType;
+        uint32 newItemId = recipe ? recipe->ItemId : spellInfo->Effects[EFFECT_0].ItemType;
         if (newItemId && newItemId != proto->ItemId)
         {
             ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", newItemId);
@@ -1006,6 +988,11 @@ bool ItemUsageValue::HasItemsNeededForSpell(uint32 spellId, ItemTemplate const* 
     SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
     if (!spellInfo)
         return false;
+
+    if (ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(spellId))
+        if (recipe->TargetItemId && (!proto || proto->ItemId != recipe->TargetItemId) &&
+            !bot->HasItemCount(recipe->TargetItemId, 1))
+            return false;
 
     for (uint8 i = 0; i < MAX_SPELL_REAGENTS; i++)
     {
@@ -1112,12 +1099,18 @@ std::vector<uint32> ItemUsageValue::SpellsUsingItem(uint32 itemId, Player* bot)
         if (bot->CanNoReagentCast(spellInfo))
             continue;
 
-        // Profession spells are generic-family; only their crafting spells (CREATE_ITEM) count.
-        // Class spells (poisons, oils, water walking, ...) consume reagents without creating items.
-        if (spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM &&
+        // Index deterministic profession outputs including enchant scrolls.
+        // Class spells can consume reagents without creating items.
+        ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(spellId);
+        if (!recipe && spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM &&
             spellInfo->SpellFamilyName == SPELLFAMILY_GENERIC)
             continue;
 
+        if (recipe && recipe->TargetItemId == itemId)
+        {
+            retSpells.push_back(spellId);
+            continue;
+        }
         for (uint8 i = 0; i < MAX_SPELL_REAGENTS; i++)
             if (spellInfo->ReagentCount[i] > 0 && uint32(spellInfo->Reagent[i]) == itemId)
                 retSpells.push_back(spellId);
