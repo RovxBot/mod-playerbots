@@ -5,6 +5,10 @@
  */
 
 #include "ProfessionActions.h"
+#include "RecipeUsage.h"
+#include "ProfessionTraining.h"
+#include "PlayerbotFactory.h"
+#include "UseItemAction.h"
 #include "TierTokenAction.h"
 
 #include <algorithm>
@@ -32,6 +36,7 @@
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "Timer.h"
+#include "Trainer.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -39,6 +44,9 @@ namespace
 {
 constexpr uint32 MAX_PROFESSION_FAILURES = 3;
 constexpr uint32 MAX_LOOT_REFINEMENTS = 4;
+constexpr uint32 MAX_RECIPES_PER_RUN = 16;
+constexpr uint32 MAX_TRAINER_SPELLS = 8;
+constexpr uint32 MAX_TRAINER_DURATION = 4 * MINUTE * IN_MILLISECONDS;
 constexpr uint32 REFINEMENT_STACK_SIZE = 5;
 constexpr uint32 SPELL_MILLING = 51005;
 constexpr uint32 SPELL_PROSPECTING = 31252;
@@ -67,17 +75,13 @@ uint32 GetAuctionAmount(PlayerbotAI* botAI, Item const* item)
     uint32 const itemId = item->GetEntry();
     if (IsReservedRaidRewardItem(bot, itemId))
         return 0;
-    if (proto->Class == ITEM_CLASS_RECIPE && proto->RequiredSkill && bot->HasSkill(proto->RequiredSkill) &&
-        !bot->HasSpell(proto->Spells[2].SpellId))
-        return 0;
-
     ItemUsageValue usage(botAI);
     usage.Qualify(std::to_string(itemId) + "," + std::to_string(item->GetItemRandomPropertyId()));
     ItemUsage const itemUsage = usage.Calculate();
     if (itemUsage != ITEM_USAGE_NONE && itemUsage != ITEM_USAGE_VENDOR && itemUsage != ITEM_USAGE_AH)
         return 0;
 
-    uint32 keepCount = 0;
+    uint32 keepCount = RecipeUsage::KeepOne(RecipeUsage::Classify(bot, proto)) ? 1u : 0u;
     for (auto const& questPair : botAI->GetCurrentQuestsRequiringItemId(itemId))
     {
         Quest const* quest = questPair.first;
@@ -279,7 +283,8 @@ Creature* ProfessionAction::GetDestinationCreature() const
 bool ProfessionAction::PrepareSpell(ProfessionRecipe const& recipe, bool& ready)
 {
     ready = false;
-    if (!bot->HasSpell(recipe.SpellId) || bot->GetPureSkillValue(recipe.SkillId) < recipe.RequiredSkill)
+    if (!bot->HasSpell(recipe.SpellId) || recipe.RequiredSkill > sPlayerbotAIConfig.ProfessionMaxSkill ||
+        bot->GetPureSkillValue(recipe.SkillId) < recipe.RequiredSkill)
         return Fail();
     if (recipe.Focus)
     {
@@ -329,6 +334,12 @@ bool ProfessionAction::CastStep(ProfessionStep& step, bool product)
         if (product)
             work.Products[step.ItemId] += made;
         ProfessionMgr::RecordOutcome(product ? ProfessionOutcome::CraftedUnits : ProfessionOutcome::RefinedUnits, made);
+        if (ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(step.SpellId))
+        {
+            uint32 const skill = bot->GetPureSkillValue(recipe->SkillId);
+            if (skill > work.BeforeSkill)
+                ProfessionMgr::RecordOutcome(ProfessionOutcome::SkillGains, skill - work.BeforeSkill);
+        }
         --step.Count;
         work.Attempts = 0;
         work.InputsChecked = false;
@@ -336,6 +347,17 @@ bool ProfessionAction::CastStep(ProfessionStep& step, bool product)
     }
     ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(step.SpellId);
     if (!recipe)
+        return Fail();
+    uint32 const skill = bot->GetPureSkillValue(recipe->SkillId);
+    uint32 const cap = sPlayerbotAIConfig.ProfessionMaxSkill;
+    if (step.SkillUp && (skill >= std::min<uint32>(cap, bot->GetPureMaxSkillValue(recipe->SkillId)) ||
+                         !ItemUsageValue::SpellGivesSkillUp(step.SpellId, bot)))
+    {
+        step.Count = 0;
+        return true;
+    }
+    if (skill >= cap && bot->GetPureMaxSkillValue(recipe->SkillId) > cap &&
+        ItemUsageValue::SpellGivesSkillUp(step.SpellId, bot))
         return Fail();
     if (!HasReagents(bot, *recipe))
     {
@@ -352,7 +374,16 @@ bool ProfessionAction::CastStep(ProfessionStep& step, bool product)
     if (!ready)
         return result;
     uint32 const before = bot->GetItemCount(step.ItemId);
-    if (!botAI->CastSpell(step.SpellId, bot))
+    work.BeforeSkill = bot->GetPureSkillValue(recipe->SkillId);
+    Item* target = nullptr;
+    if (recipe->TargetItemId)
+    {
+        target = bot->GetItemByEntry(recipe->TargetItemId);
+        SpellInfo const* spell = sSpellMgr->GetSpellInfo(step.SpellId);
+        if (!target || !spell || !target->IsFitToSpellRequirements(spell) || target->IsInTrade())
+            return Fail();
+    }
+    if (!botAI->CastSpell(step.SpellId, bot, target))
         return Fail();
     work.PendingOutput = step.ItemId;
     work.BeforeCount = before;
@@ -365,7 +396,7 @@ bool ProfessionMailAction::FinishMail()
     work.AuctionMail.clear();
     work.MailRequest = ProfessionMailRequest::None;
     if (!work.PurchaseAttempted)
-        ChangePhase(ProfessionPhase::Plan);
+        ChangePhase(ProfessionPhase::Train);
     else if (work.ShoppingForGear)
         ProfessionMgr::Finish(botAI);
     else if (work.PurchaseComplete && work.PurchasedItems.empty())
@@ -497,6 +528,125 @@ bool ProfessionMailAction::Execute(Event /*event*/)
     return true;
 }
 
+bool ProfessionLearnAction::Execute(Event /*event*/)
+{
+    ProfessionWork& work = botAI->rpgInfo.Profession;
+    if (work.PendingRecipe)
+    {
+        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(work.PendingRecipe);
+        if (RecipeUsage::Classify(bot, proto) == RecipeUsage::State::Known)
+            ProfessionMgr::RecordOutcome(ProfessionOutcome::RecipesLearned);
+        else
+            ProfessionMgr::RecordOutcome(ProfessionOutcome::RecipeFailures);
+        work.PendingRecipe = 0;
+    }
+    if (bot->isMoving())
+    {
+        bot->StopMoving();
+        return true;
+    }
+    if (!work.RecipesPrepared)
+    {
+        for (Item* item : botAI->GetInventoryItems())
+            if (RecipeUsage::Classify(bot, item->GetTemplate()) == RecipeUsage::State::LearnNow)
+                work.RecipeItems.push_back(item->GetGUID());
+        Acore::Containers::RandomShuffle(work.RecipeItems);
+        if (work.RecipeItems.size() > MAX_RECIPES_PER_RUN)
+            work.RecipeItems.resize(MAX_RECIPES_PER_RUN);
+        work.RecipesPrepared = true;
+    }
+    while (!work.RecipeItems.empty())
+    {
+        ObjectGuid const guid = work.RecipeItems.back();
+        work.RecipeItems.pop_back();
+        Item* item = bot->GetItemByGuid(guid);
+        if (!item || item->IsInTrade() || IsReservedRaidRewardItem(bot, item->GetEntry()) ||
+            !botAI->GetCurrentQuestsRequiringItemId(item->GetEntry()).empty())
+            continue;
+        uint32 const itemId = item->GetEntry();
+        UseRandomRecipe learn(botAI);
+        if (!learn.TryLearn(item))
+            continue;
+        work.PendingRecipe = itemId;
+        WaitForResult();
+        return true;
+    }
+    work.RecipesPrepared = false;
+    if (work.EarlyLearn)
+    {
+        work.EarlyLearn = false;
+        ChangePhase(ProfessionPhase::Sell);
+    }
+    else
+        ChangePhase(ProfessionPhase::Plan);
+    return true;
+}
+
+bool ProfessionTrainAction::Execute(Event /*event*/)
+{
+    ProfessionWork& work = botAI->rpgInfo.Profession;
+    auto finish = [&]()
+    {
+        ChangePhase(ProfessionPhase::Learn);
+        return true;
+    };
+    if (!work.TrainingStarted)
+        work.TrainingStarted = getMSTime();
+    if (!sPlayerbotAIConfig.AutoLearnTrainerSpells || !sPlayerbotAIConfig.AllowLearnTrainerSpells ||
+        work.TrainingCount >= MAX_TRAINER_SPELLS ||
+        GetMSTimeDiffToNow(work.TrainingStarted) >= MAX_TRAINER_DURATION)
+        return finish();
+    if (!work.Destination)
+    {
+        FreeMoneyForValue availableBudget(botAI);
+        availableBudget.Qualify(std::to_string(static_cast<uint32>(NeedMoneyFor::tradeskill)));
+        uint32 const budget = std::min(availableBudget.Calculate(), bot->GetMoney());
+        work.Destination = ProfessionMgr::Instance().FindTrainer(bot, budget);
+    }
+    if (!work.Destination || work.Destination->Position.GetMapId() != bot->GetMapId())
+        return finish();
+
+    bool arrived;
+    bool const result = Travel(arrived);
+    if (!arrived)
+        return result;
+    Creature* creature = GetDestinationCreature();
+    if (!creature || !bot->GetNPCIfCanInteractWith(creature->GetGUID(), UNIT_NPC_FLAG_TRAINER))
+    {
+        if (++work.Attempts >= MAX_PROFESSION_FAILURES)
+            return finish();
+        botAI->SetNextCheckDelay(sPlayerbotAIConfig.RepeatDelay);
+        return true;
+    }
+
+    Trainer::Trainer* trainer = sObjectMgr->GetTrainer(creature->GetEntry());
+    FreeMoneyForValue availableBudget(botAI);
+    availableBudget.Qualify(std::to_string(static_cast<uint32>(NeedMoneyFor::tradeskill)));
+    uint32 const budget = std::min(availableBudget.Calculate(), bot->GetMoney());
+    Trainer::Spell const* spell = ProfessionMgr::SelectTrainingSpell(bot, trainer, budget);
+    if (!spell)
+        return finish();
+
+    uint32 const skill = PlayerbotFactory::GetTrainerSpellTradeSkill(spell);
+    uint32 const before = bot->GetPureMaxSkillValue(skill);
+    uint32 const spellId = spell->SpellId;
+    ++work.TrainingCount;
+    trainer->TeachSpell(creature, bot, spellId);
+    if (bot->GetPureMaxSkillValue(skill) > before || !trainer->CanTeachSpell(bot, spell))
+    {
+        ProfessionMgr::RecordOutcome(ProfessionOutcome::TrainerSpells);
+        work.Attempts = 0;
+    }
+    else
+    {
+        ProfessionMgr::RecordOutcome(ProfessionOutcome::Failure);
+        // Do not pay repeatedly for a spell the core declined to teach.
+        return finish();
+    }
+    botAI->SetNextCheckDelay(sPlayerbotAIConfig.GlobalCoolDown);
+    return true;
+}
+
 bool ProfessionPlanAction::Execute(Event /*event*/)
 {
     if (bot->isMoving())
@@ -507,7 +657,17 @@ bool ProfessionPlanAction::Execute(Event /*event*/)
     ProfessionWork& work = botAI->rpgInfo.Profession;
     uint32 const cursor = work.RecipeCursor;
     if (ProfessionMgr::Instance().BuildPlan(botAI))
+    {
+        // Skill progression takes priority over a speculative or useful non-skill-up craft.
+        if (!work.Craft.SkillUp && sPlayerbotAIConfig.ProfessionBuyMaterials)
+        {
+            uint32 const nextCursor = work.RecipeCursor;
+            work.RecipeCursor = cursor;
+            if (!ProfessionMgr::Instance().BuildPlan(botAI, true, true))
+                work.RecipeCursor = nextCursor;
+        }
         return true;
+    }
 
     if (work.Conversions < MAX_LOOT_REFINEMENTS)
     {

@@ -5,6 +5,7 @@
  */
 
 #include "GuildBankAction.h"
+#include "RecipeUsage.h"
 #include "TierTokenAction.h"
 
 #include "AiObjectContext.h"
@@ -71,6 +72,10 @@ bool GuildBankAction::MoveFromCharToBank(Item* item, GameObject* bank, bool repo
 {
     if (!item || IsReservedRaidRewardItem(bot, item->GetEntry()) || !bank ||
         !bot->GetGameObjectIfCanInteractWith(bank->GetGUID(), GAMEOBJECT_TYPE_GUILD_BANK))
+        return false;
+
+    if (!report && RecipeUsage::KeepOne(RecipeUsage::Classify(bot, item->GetTemplate())) &&
+        bot->GetItemCount(item->GetEntry()) <= item->GetCount())
         return false;
 
     uint32 playerSlot = item->GetSlot();

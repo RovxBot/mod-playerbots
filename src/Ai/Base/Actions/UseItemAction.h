@@ -81,6 +81,8 @@ class UseRandomRecipe : public UseItemAction
 public:
     UseRandomRecipe(PlayerbotAI* botAI) : UseItemAction(botAI, "random recipe", true) {}
 
+    bool TryLearn(Item* item);
+
     bool Execute(Event event) override;
     bool isUseful() override;
     bool isPossible() override;

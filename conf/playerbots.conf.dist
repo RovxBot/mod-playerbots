@@ -1467,6 +1467,11 @@ Playerbots.ProfessionLoopInterval = 1200
 # Range: 1-20. Default: 4.
 Playerbots.ProfessionLoopBatchSize = 4
 
+# Limit autonomous profession training and skill-up recipes. Zero follows RandomBotMaxLevel:
+# 300 through level 60, 375 through level 70, and 450 above level 70.
+# Existing character skills are never reduced. Range: 0 or 75-450. Default: 0 (automatic).
+Playerbots.ProfessionMaxSkill = 0
+
 # Stop posting when this bot already owns this many active auctions, including other sources.
 # Auction events keep the counts current.
 # Range: 1-100. Default: 12.

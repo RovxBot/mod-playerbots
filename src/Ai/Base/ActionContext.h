@@ -78,6 +78,8 @@ class ActionContext : public NamedObjectContext<Action>
 public:
     ActionContext()
     {
+        creators["profession learn"] = &ActionContext::profession_learn;
+        creators["profession train"] = &ActionContext::profession_train;
         creators["profession mail"] = &ActionContext::profession_mail;
         creators["profession sell"] = &ActionContext::profession_sell;
         creators["profession plan"] = &ActionContext::profession_plan;
@@ -489,6 +491,8 @@ private:
     static Action* rpg_use(PlayerbotAI* botAI) { return new RpgUseAction(botAI); }
     static Action* rpg_spell(PlayerbotAI* botAI) { return new RpgSpellAction(botAI); }
     static Action* rpg_craft(PlayerbotAI* botAI) { return new RpgCraftAction(botAI); }
+    static Action* profession_learn(PlayerbotAI* botAI) { return new ProfessionLearnAction(botAI); }
+    static Action* profession_train(PlayerbotAI* botAI) { return new ProfessionTrainAction(botAI); }
     static Action* profession_mail(PlayerbotAI* botAI) { return new ProfessionMailAction(botAI); }
     static Action* profession_sell(PlayerbotAI* botAI) { return new ProfessionSellAction(botAI); }
     static Action* profession_plan(PlayerbotAI* botAI) { return new ProfessionPlanAction(botAI); }

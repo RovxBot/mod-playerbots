@@ -404,6 +404,7 @@ public:
     bool EnableProfessionLoop;
     uint32 ProfessionLoopInterval;
     uint32 ProfessionLoopBatchSize;
+    uint32 ProfessionMaxSkill;
     uint32 ProfessionMaxAuctions;
     bool ProfessionBuyMaterials;
     bool ProfessionBuyGear;

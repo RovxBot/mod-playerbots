@@ -7,6 +7,8 @@
 #include "UseItemAction.h"
 #include "AcceptQuestAction.h"
 #include "ChatHelper.h"
+#include "Containers.h"
+#include "TierTokenAction.h"
 #include "Event.h"
 #include "ItemPackets.h"
 #include "ItemUsageValue.h"
@@ -14,6 +16,8 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotTextMgr.h"
 #include "Playerbots.h"
+#include "RecipeUsage.h"
+#include "ProfessionTraining.h"
 #include "ServerFacade.h"
 
 static constexpr uint32 SPELL_LEARNING_1 = 483;
@@ -559,26 +563,33 @@ bool UseHearthStone::Execute(Event event)
 
 bool UseHearthStone::isUseful() { return !bot->InBattleground(); }
 
+bool UseRandomRecipe::TryLearn(Item* item)
+{
+    if (!item || item->IsInTrade() || RecipeUsage::Classify(bot, item->GetTemplate()) != RecipeUsage::State::LearnNow ||
+        IsReservedRaidRewardItem(bot, item->GetEntry()) ||
+        !botAI->GetCurrentQuestsRequiringItemId(item->GetEntry()).empty())
+        return false;
+    ItemTemplate const* proto = item->GetTemplate();
+    uint32 const cap = sPlayerbotAIConfig.ProfessionMaxSkill;
+    if (proto->RequiredSkillRank > cap)
+        return false;
+    for (uint32 spell : RecipeUsage::LearnedSpells(proto))
+        if (spell && ProfessionTraining::RankCap(spell, RecipeUsage::Skill(proto)) > cap)
+            return false;
+    return UseItemAuto(item);
+}
+
 bool UseRandomRecipe::Execute(Event /*event*/)
 {
-    std::vector<Item*> recipes = AI_VALUE2(std::vector<Item*>, "inventory items", "recipe");
-
-    std::string recipeName = "";
-
-    for (auto& recipe : recipes)
-    {
-        recipeName = recipe->GetTemplate()->Name1;
-    }
-
-    if (recipeName.empty())
-        return false;
-
-    bool used = UseItemAction::Execute(Event(name, recipeName));
-
-    if (used)
-        botAI->SetNextCheckDelay(3.0 * IN_MILLISECONDS);
-
-    return used;
+    auto recipes = AI_VALUE2(std::vector<Item*>, "inventory items", "recipe");
+    Acore::Containers::RandomShuffle(recipes);
+    for (Item* recipe : recipes)
+        if (TryLearn(recipe))
+        {
+            botAI->SetNextCheckDelay(3 * IN_MILLISECONDS);
+            return true;
+        }
+    return false;
 }
 
 bool UseRandomRecipe::isUseful()

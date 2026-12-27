@@ -16,6 +16,7 @@
 #include "PlayerbotAIConfig.h"
 #include "Playerbots.h"
 #include "ProfessionMgr.h"
+#include "RecipeUsage.h"
 #include "TierTokenAction.h"
 
 class SellItemsVisitor : public IterateItemsVisitor
@@ -198,15 +199,13 @@ void SellAction::Sell(Item* item, bool force)
     uint32 itemId = item->GetEntry();
     ItemTemplate const* proto = item->GetTemplate();
 
-    if (!force && proto->Class == ITEM_CLASS_RECIPE && proto->RequiredSkill && bot->HasSkill(proto->RequiredSkill) &&
-        !bot->HasSpell(proto->Spells[2].SpellId))
-        return;
-
     if (!force && (ItemUsageValue::IsProfessionTool(bot, proto) || ProfessionMgr::IsReserved(botAI, itemId) ||
                    IsReservedRaidRewardItem(bot, itemId)))
         return;
 
     uint32 keepRequirement = force ? 0 : GetQuestItemRequirement(itemId);
+    if (!force && RecipeUsage::KeepOne(RecipeUsage::Classify(bot, proto)))
+        keepRequirement = std::max(keepRequirement, 1u);
 
     if (!force && (proto->Class == ITEM_CLASS_TRADE_GOODS || proto->Class == ITEM_CLASS_MISC ||
         proto->Class == ITEM_CLASS_REAGENT))

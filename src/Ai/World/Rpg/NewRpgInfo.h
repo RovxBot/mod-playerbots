@@ -86,6 +86,8 @@ struct NewRpgInfo
         uint32 lastPassiveCheck{0};
         ObjectGuid::LowType lastSwitchedFrom{0};
         uint32 preferredMaterial{0};
+        uint32 gatherSkill{0};
+        uint32 beforeGatherSkill{0};
     };
     struct Idle
     {

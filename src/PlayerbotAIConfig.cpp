@@ -5,6 +5,7 @@
  */
 
 #include "PlayerbotAIConfig.h"
+#include "ProfessionProgressionPolicy.h"
 #include "BisListMgr.h"
 #include "Config.h"
 #include "NewRpgInfo.h"
@@ -773,6 +774,8 @@ bool PlayerbotAIConfig::Initialize()
         std::clamp(sConfigMgr->GetOption<uint32>("Playerbots.ProfessionLoopInterval", 1200), 60u, 86400u);
     ProfessionLoopBatchSize =
         std::clamp(sConfigMgr->GetOption<uint32>("Playerbots.ProfessionLoopBatchSize", 4), 1u, 20u);
+    uint32 const professionCap = sConfigMgr->GetOption<uint32>("Playerbots.ProfessionMaxSkill", 0);
+    ProfessionMaxSkill = ProfessionProgression::SkillCap(professionCap, RandomBotMaxLevel);
     ProfessionAuctionPriceMultiplier =
         std::clamp(sConfigMgr->GetOption<float>("Playerbots.ProfessionAuctionPriceMultiplier", 5.0f), 1.0f, 100.0f);
     RpgTargetSearchDistance = sConfigMgr->GetOption<float>("Playerbots.RpgTargetSearchDistance", 150.0f);

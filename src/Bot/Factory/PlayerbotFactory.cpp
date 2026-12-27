@@ -5,6 +5,7 @@
  */
 
 #include "PlayerbotFactory.h"
+#include "ProfessionTraining.h"
 
 #include <algorithm>
 #include <array>
@@ -264,8 +265,12 @@ bool PlayerbotFactory::IsTrainerSpellAllowedForBot(Player* bot, Trainer::Trainer
         return true;
 
     uint16 const skillId = GetTrainerSpellTradeSkill(trainerSpell);
-    if (!skillId)
+    if (!skillId || !ProfessionTraining::WithinCap(*trainerSpell, skillId, sPlayerbotAIConfig.ProfessionMaxSkill))
         return false;
+
+    // Persistent bots can have legitimately trained skills that differ from their initial assignment.
+    if (bot->HasSkill(skillId))
+        return true;
 
     if (IsSecondaryTradeSkill(skillId))
         return true;
