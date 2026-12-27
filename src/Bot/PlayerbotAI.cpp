@@ -1719,6 +1719,9 @@ void PlayerbotAI::DoNextAction(bool min)
         }
     }
 
+    if (practiceGoal.Lease && Playerbots::BotDuel::UpdatePractice(this))
+        return;
+
     bool minimal = !this->AllowActivity();
 
     currentEngine->DoNextAction(nullptr, 0, (minimal || min));

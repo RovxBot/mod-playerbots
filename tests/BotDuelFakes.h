@@ -6,6 +6,8 @@
 #ifndef PLAYERBOTS_BOT_DUEL_FAKES_H
 #define PLAYERBOTS_BOT_DUEL_FAKES_H
 #include <cstdint>
+#include <cmath>
+#include "BotDuelTravel.h"
 using uint32 = std::uint32_t;
 struct ObjectGuid
 {
@@ -17,14 +19,59 @@ struct ObjectGuid
 };
 inline ObjectGuid const ObjectGuid::Empty{};
 enum { PLAYER_DUEL_ARBITER, AREA_FLAG_ALLOW_DUELS = 1, RPG_DO_PROFESSIONS, BOT_STATE_NON_COMBAT,
-       BOT_STATE_COMBAT, SPELL_EFFECT_DUEL, SPELL_CAST_OK, DUEL_INTERRUPTED, UNIT_STATE_LOST_CONTROL };
+       BOT_STATE_COMBAT, SPELL_EFFECT_DUEL, SPELL_CAST_OK, DUEL_INTERRUPTED, UNIT_STATE_LOST_CONTROL, TEAM_ALLIANCE = 0, TEAM_HORDE = 1, POWER_MANA,
+       UNIT_STAND_STATE_SIT, UNIT_STAND_STATE_STAND, SPELL_AURA_MOUNTED };
+inline constexpr float INVALID_HEIGHT = -100000.0f;
 struct AreaTableEntry { uint32 flags = AREA_FLAG_ALLOW_DUELS; };
 inline struct AreaStore { AreaTableEntry Area; AreaTableEntry const* LookupEntry(uint32) { return &Area; } } sAreaTableStore;
 struct MapEntry { bool IsContinent() const { return true; } };
-struct Map { MapEntry Entry; MapEntry* GetEntry() { return &Entry; } };
+struct Map
+{
+    MapEntry Entry;
+    bool Water = false;
+    float Ground = 92.0f;
+    uint32 Zone = 12;
+    MapEntry* GetEntry() { return &Entry; }
+    float GetGridHeight(float, float) const { return Ground; }
+    float GetHeight(uint32, float, float, float, bool, float) const { return Ground; }
+    bool IsInWater(uint32, float, float, float, float) const { return Water; }
+    void GetZoneAndAreaId(uint32, uint32& zone, uint32& area, float, float, float) const
+    {
+        zone = Zone;
+        area = 1;
+    }
+};
+struct MapMgr
+{
+    Map Maps[2];
+    static bool IsValidMapCoord(uint32 map, float x, float y, float z = 0)
+    {
+        return map < 2 && std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+    }
+    Map* CreateBaseMap(uint32 map) { return map < 2 ? &Maps[map] : nullptr; }
+};
+inline MapMgr mapMgr;
+inline auto* sMapMgr = &mapMgr;
+struct Event {};
+struct WorldPosition { WorldPosition(uint32, float, float, float) {} };
+struct Player;
+
 struct WorldSession { uint32 Account = 0; uint32 GetAccountId() const { return Account; } };
 struct PlayerbotAI
 {
+    Player* Bot = nullptr;
+    Playerbots::BotDuel::PracticeGoal practiceGoal;
+    unsigned Moves = 0, Eats = 0, Drinks = 0;
+    Player* GetBot() { return Bot; }
+    void SetNextCheckDelay(uint32) {}
+    bool DoSpecificAction(char const* name, Event, bool)
+    {
+        if (name[0] == 'e')
+            ++Eats;
+        else
+            ++Drinks;
+        return true;
+    }
     bool Human = false;
     bool Enabled = true;
     bool HasGameClientMaster() const { return Human; }
@@ -42,10 +89,28 @@ struct Player
     DuelInfo* duel = nullptr;
     DuelInfo data{};
     bool Real = false, Self = false, Gm = false, World = true, Alive = true, Combat = false, Grouped = false;
-    float Health = 100;
+    float Health = 100, Mana = 100;
+    float X = 0, Y = 0, Z = 92;
+    uint32 MapId = 0, Zone = 12;
+    bool Mounted = false, Moving = false;
+    bool IsMounted() const { return Mounted; }
+    bool isMoving() const { return Moving; }
+    void StopMoving() { Moving = false; }
+    void RemoveAurasByType(int) { Mounted = false; }
+    void SetStandState(int) {}
+    uint32 GetMapId() const { return MapId; }
+    uint32 GetZoneId() const { return Zone; }
+    uint32 GetPhaseMask() const { return 1; }
+    float GetCollisionHeight() const { return 2; }
+    float GetExactDist(float x, float y, float z) const
+    {
+        return std::sqrt((X-x)*(X-x)+(Y-y)*(Y-y)+(Z-z)*(Z-z));
+    }
+    float GetPowerPct(int) const { return Mana; }
+    uint32 GetMaxPower(int) const { return 100; }
     unsigned Casts = 0, Ends = 0, Interrupts = 0;
     uint32 Team = 0;
-    explicit Player(uint32 guid) : Guid{guid}, Session{guid} {}
+    explicit Player(uint32 guid) : Guid{guid}, Session{guid} { AI.Bot = this; }
     WorldSession* GetSession() { return &Session; }
     bool IsGameMaster() const { return Gm; }
     ObjectGuid GetGUID() const { return Guid; }
@@ -62,7 +127,6 @@ struct Player
     bool IsBeingTeleported() const { return false; }
     bool IsInFlight() const { return false; }
     bool IsFlying() const { return false; }
-    bool IsMounted() const { return false; }
     bool IsNonMeleeSpellCast(bool) const { return false; }
     bool HasUnitState(int) const { return false; }
     bool InBattlegroundQueue() const { return false; }
@@ -96,6 +160,16 @@ struct Player
         duel = nullptr;
         Flag = {};
     }
+};
+class MovementAction
+{
+protected:
+    PlayerbotAI* AI;
+    bool MoveTo2(WorldPosition) { ++AI->Moves; return true; }
+public:
+    MovementAction(PlayerbotAI* ai, char const*) : AI(ai) {}
+    virtual bool Execute(Event) = 0;
+    virtual ~MovementAction() = default;
 };
 #define GET_PLAYERBOT_AI(p) (&(p)->AI)
 inline bool IsRealPlayer(Player* p) { return p->Real; }
