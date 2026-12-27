@@ -17,6 +17,13 @@ bool AcceptDuelAction::Execute(Event event)
     ObjectGuid playerGuid;
     p >> playerGuid;
 
+    // Requests are queued. The initiator also receives the packet; a stale
+    // packet must never accept/cancel a newer duel with another flag.
+    if (!bot->duel || bot->duel->State != DUEL_STATE_CHALLENGED || bot->duel->Initiator == bot ||
+        !bot->duel->Initiator || bot->duel->Initiator->GetGUID() != playerGuid ||
+        bot->GetGuidValue(PLAYER_DUEL_ARBITER) != flagGuid)
+        return false;
+
     // Do not auto duel with low health
     if ((!botAI->HasGameClientMaster() ||
         (botAI->GetMaster() && botAI->GetMaster()->GetGUID() != playerGuid)) &&
