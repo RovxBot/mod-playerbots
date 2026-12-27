@@ -46,7 +46,7 @@ constexpr uint32 MAX_PROFESSION_FAILURES = 3;
 constexpr uint32 MAX_LOOT_REFINEMENTS = 4;
 constexpr uint32 MAX_RECIPES_PER_RUN = 16;
 constexpr uint32 MAX_TRAINER_SPELLS = 8;
-constexpr uint32 MAX_TRAINER_DURATION = 4 * MINUTE * IN_MILLISECONDS;
+constexpr uint32 MAX_TRAINER_DURATION = 10 * MINUTE * IN_MILLISECONDS;
 constexpr uint32 REFINEMENT_STACK_SIZE = 5;
 constexpr uint32 SPELL_MILLING = 51005;
 constexpr uint32 SPELL_PROSPECTING = 31252;
@@ -255,8 +255,10 @@ bool ProfessionAction::Travel(bool& arrived)
 {
     arrived = false;
     ProfessionWork& work = botAI->rpgInfo.Profession;
-    if (!work.Destination || work.Destination->Position.GetMapId() != bot->GetMapId())
+    if (!work.Destination)
         return Fail();
+    if (work.Destination->Position.GetMapId() != bot->GetMapId())
+        return work.Phase == ProfessionPhase::Train ? MoveTo2(work.Destination->Position) : Fail();
     if (bot->GetExactDist(work.Destination->Position) > SERVICE_DISTANCE)
         return MoveFarTo(work.Destination->Position);
     if (bot->isMoving())
@@ -271,7 +273,7 @@ bool ProfessionAction::Travel(bool& arrived)
 Creature* ProfessionAction::GetDestinationCreature() const
 {
     ProfessionWork const& work = botAI->rpgInfo.Profession;
-    if (!work.Destination)
+    if (!work.Destination || work.Destination->Position.GetMapId() != bot->GetMapId())
         return nullptr;
     auto const bounds = bot->GetMap()->GetCreatureBySpawnIdStore().equal_range(work.Destination->SpawnId);
     for (auto itr = bounds.first; itr != bounds.second; ++itr)
@@ -593,9 +595,13 @@ bool ProfessionTrainAction::Execute(Event /*event*/)
     if (!work.TrainingStarted)
         work.TrainingStarted = getMSTime();
     if (!sPlayerbotAIConfig.AutoLearnTrainerSpells || !sPlayerbotAIConfig.AllowLearnTrainerSpells ||
-        work.TrainingCount >= MAX_TRAINER_SPELLS ||
-        GetMSTimeDiffToNow(work.TrainingStarted) >= MAX_TRAINER_DURATION)
+        work.TrainingCount >= MAX_TRAINER_SPELLS)
         return finish();
+    if (GetMSTimeDiffToNow(work.TrainingStarted) >= MAX_TRAINER_DURATION)
+    {
+        ProfessionMgr::RecordOutcome(ProfessionOutcome::TrainerTimeouts);
+        return finish();
+    }
     if (!work.Destination)
     {
         FreeMoneyForValue availableBudget(botAI);
@@ -603,7 +609,7 @@ bool ProfessionTrainAction::Execute(Event /*event*/)
         uint32 const budget = std::min(availableBudget.Calculate(), bot->GetMoney());
         work.Destination = ProfessionMgr::Instance().FindTrainer(bot, budget);
     }
-    if (!work.Destination || work.Destination->Position.GetMapId() != bot->GetMapId())
+    if (!work.Destination)
         return finish();
 
     bool arrived;
@@ -635,6 +641,8 @@ bool ProfessionTrainAction::Execute(Event /*event*/)
     if (bot->GetPureMaxSkillValue(skill) > before || !trainer->CanTeachSpell(bot, spell))
     {
         ProfessionMgr::RecordOutcome(ProfessionOutcome::TrainerSpells);
+        if (bot->GetPureMaxSkillValue(skill) > before)
+            ProfessionMgr::RecordOutcome(ProfessionOutcome::RankUpgrades);
         work.Attempts = 0;
     }
     else
@@ -730,7 +738,7 @@ bool ProfessionSellAction::Execute(Event /*event*/)
         return finish();
     if (!work.Destination)
         work.Destination = ProfessionMgr::Instance().FindVendor(bot);
-    if (!work.Destination || work.Destination->Position.GetMapId() != bot->GetMapId())
+    if (!work.Destination)
         return finish();
     bool arrived;
     bool const result = Travel(arrived);
@@ -1012,7 +1020,7 @@ bool ProfessionBuyAction::Execute(Event /*event*/)
     };
     if (work.PurchaseAttempted)
         return finish();
-    if (!work.Destination || work.Destination->Position.GetMapId() != bot->GetMapId())
+    if (!work.Destination)
         return finish();
     bool arrived;
     bool const result = Travel(arrived);

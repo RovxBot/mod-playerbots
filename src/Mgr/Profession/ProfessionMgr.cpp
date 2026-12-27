@@ -56,6 +56,7 @@ constexpr uint32 MAX_RECIPE_EXPANSIONS = 128;
 constexpr uint32 MAX_DESTINATIONS = 256;
 constexpr float MAX_TRAVEL_DISTANCE = 15000.0f;
 constexpr float MAX_TRAINER_TRAVEL_DISTANCE = 2500.0f;
+constexpr float MAX_RANK_TRAVEL_DISTANCE = 40000.0f;
 constexpr uint32 MAX_AUCTION_DEFERRAL = HOUR * IN_MILLISECONDS;
 constexpr uint32 MIN_AUCTION_BALANCE = SILVER;
 constexpr uint32 MIN_AUCTION_PRICE_SAMPLES = 3;
@@ -649,11 +650,12 @@ void ProfessionMgr::Start(PlayerbotAI* botAI) const
         auto count = [](ProfessionOutcome outcome) {
             return economyCounters[static_cast<size_t>(outcome)].load(std::memory_order_relaxed);
         };
-        LOG_INFO("playerbots", "profession_economy buyouts={} purchased_units={} listed_units={} "
+        LOG_INFO("playerbots.profession", "profession_economy buyouts={} purchased_units={} listed_units={} "
                                "auction_sales={} vendor_units={} crafted_units={} refined_units={} "
                                "material_demands={} demands_satisfied={} failures={} recipes_learned={} "
                                "recipe_failures={} "
-                               "trainer_spells={} crafted_skill_gains={} gather_skill_gains={}",
+                               "trainer_spells={} crafted_skill_gains={} gather_skill_gains={} "
+                               "trainer_searches={} trainer_no_destination={} remote_rank_trips={} rank_upgrades={} trainer_timeouts={}",
                  count(ProfessionOutcome::Buyout), count(ProfessionOutcome::PurchasedUnits),
                  count(ProfessionOutcome::ListedUnits), count(ProfessionOutcome::AuctionSale),
                  count(ProfessionOutcome::VendorUnits), count(ProfessionOutcome::CraftedUnits),
@@ -661,7 +663,9 @@ void ProfessionMgr::Start(PlayerbotAI* botAI) const
                  count(ProfessionOutcome::DemandSatisfied), count(ProfessionOutcome::Failure),
                  count(ProfessionOutcome::RecipesLearned), count(ProfessionOutcome::RecipeFailures),
                  count(ProfessionOutcome::TrainerSpells), count(ProfessionOutcome::SkillGains),
-                 count(ProfessionOutcome::GatherSkillGains));
+                 count(ProfessionOutcome::GatherSkillGains), count(ProfessionOutcome::TrainerSearches),
+                 count(ProfessionOutcome::TrainerNoDestination), count(ProfessionOutcome::RemoteRankTrips),
+                 count(ProfessionOutcome::RankUpgrades), count(ProfessionOutcome::TrainerTimeouts));
     }
     ProfessionWork& work = botAI->rpgInfo.Profession;
     uint64 const generation = nextProfessionGeneration.fetch_add(1, std::memory_order_relaxed);
@@ -816,39 +820,65 @@ Trainer::Spell const* ProfessionMgr::SelectTrainingSpell(Player* bot, Trainer::T
 
 std::optional<ProfessionDestination> ProfessionMgr::FindTrainer(Player* bot, uint32 budget) const
 {
-    auto const candidates = _trainersByMap.find(bot->GetMapId());
-    if (candidates == _trainersByMap.end())
-        return std::nullopt;
-
+    RecordOutcome(ProfessionOutcome::TrainerSearches);
     std::optional<ProfessionDestination> best;
-    float distance = MAX_TRAINER_TRAVEL_DISTANCE;
+    float distance = MAX_RANK_TRAVEL_DISTANCE;
     bool bestRank = false;
     std::unordered_map<uint32, Trainer::Spell const*> spells;
-    for (ProfessionDestination const& candidate : candidates->second)
+    WorldPosition const origin(bot);
+    auto search = [&](uint32 map, bool rankOnly)
     {
-        float const candidateDistance = bot->GetExactDist(candidate.Position);
-        if (candidateDistance >= MAX_TRAINER_TRAVEL_DISTANCE || (bestRank && candidateDistance >= distance))
-            continue;
-        FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(candidate.Faction);
-        FactionTemplateEntry const* botFaction = bot->GetFactionTemplateEntry();
-        if (candidate.Faction && (!faction || !botFaction || faction->IsHostileTo(*botFaction) ||
-                                  botFaction->IsHostileTo(*faction)))
-            continue;
-        auto const [itr, inserted] = spells.try_emplace(candidate.Entry, nullptr);
-        if (inserted)
-            itr->second = SelectTrainingSpell(bot, sObjectMgr->GetTrainer(candidate.Entry), budget);
-        Trainer::Spell const* spell = itr->second;
-        if (!spell)
-            continue;
-        uint32 const skill = PlayerbotFactory::GetTrainerSpellTradeSkill(spell);
-        bool const rank = ProfessionTraining::RankCap(spell->SpellId, skill) > bot->GetPureMaxSkillValue(skill);
-        if (!best || (rank && !bestRank) || (rank == bestRank && candidateDistance < distance))
+        auto const candidates = _trainersByMap.find(map);
+        if (candidates == _trainersByMap.end())
+            return;
+        for (ProfessionDestination const& candidate : candidates->second)
         {
-            best = candidate;
-            distance = candidateDistance;
-            bestRank = rank;
+            FactionTemplateEntry const* faction = sFactionTemplateStore.LookupEntry(candidate.Faction);
+            FactionTemplateEntry const* botFaction = bot->GetFactionTemplateEntry();
+            if (candidate.Faction && (!faction || !botFaction || faction->IsHostileTo(*botFaction) ||
+                                      botFaction->IsHostileTo(*faction)))
+                continue;
+            auto const [itr, inserted] = spells.try_emplace(candidate.Entry, nullptr);
+            if (inserted)
+                itr->second = SelectTrainingSpell(bot, sObjectMgr->GetTrainer(candidate.Entry), budget);
+            Trainer::Spell const* spell = itr->second;
+            if (!spell)
+                continue;
+            uint32 const skill = PlayerbotFactory::GetTrainerSpellTradeSkill(spell);
+            bool const rank = ProfessionTraining::RankCap(spell->SpellId, skill) > bot->GetPureMaxSkillValue(skill);
+            if (rankOnly && !rank)
+                continue;
+            float const candidateDistance = map == bot->GetMapId() ? bot->GetExactDist(candidate.Position) :
+                sTravelMgr.fastMapTransDistance(origin, candidate.Position);
+            if (!std::isfinite(candidateDistance) || candidateDistance >= MAX_RANK_TRAVEL_DISTANCE ||
+                (!rank && candidateDistance >= MAX_TRAINER_TRAVEL_DISTANCE))
+                continue;
+            if (!best || (rank && !bestRank) || (rank == bestRank && candidateDistance < distance))
+            {
+                best = candidate;
+                distance = candidateDistance;
+                bestRank = rank;
+            }
+        }
+    };
+    // Prefer a teachable rank on the current continent. Grand Master
+    // trainers are never considered on a TBC-capped realm.
+    search(bot->GetMapId(), false);
+    if (!bestRank)
+    {
+        for (uint32 map : {0u, 1u, 530u, 571u})
+        {
+            if (map == bot->GetMapId() || (map == 530 && (bot->GetLevel() < 50 ||
+                sPlayerbotAIConfig.ProfessionMaxSkill < 375)) || (map == 571 && (bot->GetLevel() < 65 ||
+                sPlayerbotAIConfig.ProfessionMaxSkill < 450)))
+                continue;
+            search(map, true);
         }
     }
+    if (!best)
+        RecordOutcome(ProfessionOutcome::TrainerNoDestination);
+    else if (best->Position.GetMapId() != bot->GetMapId())
+        RecordOutcome(ProfessionOutcome::RemoteRankTrips);
     return best;
 }
 
