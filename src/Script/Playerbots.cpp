@@ -23,6 +23,7 @@
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
 #include "GuildTaskMgr.h"
+#include "GuildValues.h"
 #include "LootAction.h"
 #include "PlayerScript.h"
 #include "PlayerbotAIConfig.h"
@@ -140,7 +141,8 @@ public:
         : PlayerScript(
               "PlayerbotsPlayerScript",
               {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_GROUP_ROLL_REWARD_ITEM, PLAYERHOOK_ON_BEFORE_LOGOUT,
-               PLAYERHOOK_ON_AFTER_UPDATE, PLAYERHOOK_ON_CREATURE_KILL_CREDIT, PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
+               PLAYERHOOK_CAN_MARK_ACCOUNT_OFFLINE, PLAYERHOOK_ON_AFTER_UPDATE, PLAYERHOOK_ON_CREATURE_KILL_CREDIT,
+               PLAYERHOOK_ON_BEFORE_PETITION_SIGN,
                PLAYERHOOK_ON_BEFORE_CRITERIA_PROGRESS, PLAYERHOOK_ON_BEFORE_ACHI_COMPLETE,
                PLAYERHOOK_CAN_PLAYER_USE_PRIVATE_CHAT, PLAYERHOOK_CAN_PLAYER_USE_GROUP_CHAT,
                PLAYERHOOK_CAN_PLAYER_USE_GUILD_CHAT, PLAYERHOOK_CAN_PLAYER_USE_CHANNEL_CHAT, PLAYERHOOK_ON_GIVE_EXP,
@@ -219,6 +221,18 @@ public:
         }
 
         sRandomPlayerbotMgr.OnPlayerLogout(player);
+
+        if (player->GetSession()->IsHeadless())
+            _headlessLoggingOut = player->GetGUID();
+    }
+
+    bool OnPlayerCanMarkAccountOffline(ObjectGuid guid, uint32 /*accountId*/) override
+    {
+        if (guid != _headlessLoggingOut)
+            return true;
+
+        _headlessLoggingOut.Clear();
+        return false;
     }
 
     void OnPlayerCreatureKillCredit(Player* player, Creature* killed) override
@@ -305,6 +319,12 @@ public:
         if (botAI != nullptr)
         {
             botAI->UpdateAI(diff);
+
+            // A passive/minimal bot can be on a 20 s check delay when it enters dark water.
+            // Wake it once on entry; later ticks keep the delay that UpdateAI() sets.
+            bool const inDarkWater = botAI->IsInDarkWater();
+            if (botAI->ConsumeDarkWaterEntry() && inDarkWater && !botAI->CanUpdateAI())
+                botAI->SetNextCheckDelay(0);
         }
 
         if (PlayerbotMgr* playerbotMgr = GET_PLAYERBOT_MGR(player))
@@ -441,6 +461,9 @@ public:
         // otherwise apply bot XP multiplier.
         amount = static_cast<uint32>(std::round(static_cast<float>(amount) * sPlayerbotAIConfig.RandomBotXPRate));
     }
+
+private:
+    static inline thread_local ObjectGuid _headlessLoggingOut;
 };
 
 class PlayerbotsMiscScript : public MiscScript
@@ -450,6 +473,8 @@ public:
 
     void OnDestructPlayer(Player* player) override
     {
+        PlayerbotsMgr::instance().ForgetMaster(player);
+
         PlayerbotAI* botAI = PlayerbotsMgr::instance().GetPlayerbotAI(player);
 
         if (botAI != nullptr)
@@ -634,6 +659,7 @@ public:
         PlayerbotHolder::UpdatePendingLogins();  // Headless sessions whose login holder is in flight
         sRandomPlayerbotMgr.UpdateSessions();    // Per-bot packet queues, world thread only
         PlayerbotWorldThreadProcessor::instance().Update(diff);
+        PetitionSnapshot::Instance().Refresh();
         sRandomPlayerbotMgr.UpdateAI(diff);  // World thread only
     }
 
@@ -707,6 +733,7 @@ void AddSC_RubySanctumBotScripts();
 void AddSC_SerpentshrineCavernBotScripts();
 void AddSC_TempestKeepBotScripts();
 void AddSC_SunwellBotScripts();
+void AddSC_ZulGurubBotScripts();
 void AddSC_randombot_level_mgr();
 
 void AddPlayerbotsScripts()
@@ -735,5 +762,6 @@ void AddPlayerbotsScripts()
     AddSC_SerpentshrineCavernBotScripts();
     AddSC_TempestKeepBotScripts();
     AddSC_SunwellBotScripts();
+    AddSC_ZulGurubBotScripts();
     AddSC_randombot_level_mgr();
 }

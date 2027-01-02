@@ -227,7 +227,6 @@ bool MaintenanceAction::Execute(Event event)
         factory.InitBags(false);
         factory.InitAmmo();
         factory.InitFood();
-        factory.InitReagents();
         factory.InitConsumables();
         factory.InitPotions();
         factory.InitTalentsTree(true);
@@ -257,9 +256,6 @@ bool MaintenanceAction::Execute(Event event)
 
         if (sPlayerbotAIConfig.AltMaintenanceFood)
             factory.InitFood();
-
-        if (sPlayerbotAIConfig.AltMaintenanceReagents)
-            factory.InitReagents();
 
         if (sPlayerbotAIConfig.AltMaintenanceConsumables)
             factory.InitConsumables();
@@ -304,6 +300,10 @@ bool MaintenanceAction::Execute(Event event)
             bot->GetLevel() >= sPlayerbotAIConfig.MinEnchantingBotLevel)
             factory.ApplyEnchantAndGemsNew();
     }
+
+    // After the spells and glyphs, because InitReagents reads them.
+    if (!botAI->IsAltBot() || sPlayerbotAIConfig.AltMaintenanceReagents)
+        factory.InitReagents();
 
     bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
     bot->SendTalentsInfoData(false);

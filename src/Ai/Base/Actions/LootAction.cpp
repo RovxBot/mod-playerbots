@@ -14,6 +14,7 @@
 #include "GuildMgr.h"
 #include "GuildTaskMgr.h"
 #include "ItemUsageValue.h"
+#include "LockpickTargetValue.h"
 #include "LootObjectStack.h"
 #include "LootStrategyValue.h"
 #include "PlayerbotAIConfig.h"
@@ -21,6 +22,10 @@
 #include "Playerbots.h"
 #include "ServerFacade.h"
 #include "UseItemAction.h"
+#include <algorithm>
+#include <set>
+#include <unordered_set>
+#include <vector>
 
 namespace
 {
@@ -429,6 +434,36 @@ proto->Name1.c_str(), 1, bidPrice, buyoutPrice);
 }
 */
 
+// Only what the receiver can still take: an item left for nobody keeps the corpse lootable.
+static bool ShouldLeaveForReceiver(ItemTemplate const* proto, Player* receiver)
+{
+    // Every group member gets its own copy of a multi-drop item.
+    if (proto->HasFlag(ITEM_FLAG_MULTI_DROP))
+        return false;
+
+    if (receiver->HasQuestForItem(proto->ItemId))
+        return true;
+
+    if (!proto->StartQuest)
+        return false;
+
+    // Same conditions as LootItem::AllowedForPlayer.
+    uint32 prevQuestId = 0;
+    if (Quest const* startQuest = sObjectMgr->GetQuestTemplate(proto->StartQuest))
+        prevQuestId = startQuest->GetPrevQuestId();
+
+    return receiver->GetQuestStatus(proto->StartQuest) == QUEST_STATUS_NONE &&
+           !receiver->GetQuestRewardStatus(proto->StartQuest) &&
+           !(proto->MaxCount && receiver->HasItemCount(proto->ItemId, proto->MaxCount, true)) &&
+           (!prevQuestId || receiver->GetQuestRewardStatus(prevQuestId));
+}
+
+static bool ShouldLeaveForReceivers(ItemTemplate const* proto, std::vector<Player*> const& receivers)
+{
+    return std::any_of(receivers.begin(), receivers.end(),
+                       [proto](Player* receiver) { return ShouldLeaveForReceiver(proto, receiver); });
+}
+
 bool StoreLootAction::Execute(Event event)
 {
     WorldPacket p(event.getPacket());  // (8+1+4+1+1+4+4+4+4+4+1)
@@ -471,8 +506,17 @@ bool StoreLootAction::Execute(Event event)
 
     availableLoot->LootOpened(guid);
 
+    // A chest that is not consumed is closed again right after the loot, so its state does not end "pick lock target".
+    LockpickTarget& lockpickTarget = AI_VALUE(LockpickTarget&, "lockpick target");
+    if (lockpickTarget.Guid == guid)
+        lockpickTarget.Clear();
+
     if (!currentLoot)
         bot->SetLootGUID(guid);
+
+    std::vector<Player*> const questLootReceivers = LootObject::GetQuestLootReceivers(bot, guid.IsCreatureOrVehicle());
+    bool const isOrdered = availableLoot->IsOrdered(guid);
+    bool hasGroupItem = false;
 
     if (gold > 0)
     {
@@ -497,13 +541,20 @@ bool StoreLootAction::Execute(Event event)
         p >> lootslot_type;     // 0 = can get, 1 = look only, 2 = master get
 
         if (lootslot_type != LOOT_SLOT_TYPE_ALLOW_LOOT && lootslot_type != LOOT_SLOT_TYPE_OWNER)
+        {
+            hasGroupItem = true;
             continue;
+        }
 
         if (loot_type != LOOT_SKINNING && !IsLootAllowed(itemid, botAI))
             continue;
 
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemid);
         if (!proto)
+            continue;
+
+        // Opening spells deliver gameobject loot as LOOT_SKINNING, which skips IsLootAllowed above.
+        if (loot_type == LOOT_SKINNING && !isOrdered && ShouldLeaveForReceivers(proto, questLootReceivers))
             continue;
 
         // Skip loot that isn't useful when bags are nearly full.
@@ -575,7 +626,12 @@ bool StoreLootAction::Execute(Event event)
     // Nothing storable: defer instead of reopening the window in a loop. Corpses too: a key
     // left for a human stays on the corpse, and a removed corpse is re-added at once.
     if (autostored == 0)
+    {
+        if (isOrdered && (gold > 0 || hasGroupItem))
+            availableLoot->EndOrder();
+
         availableLoot->DeferLoot(guid);
+    }
     else
         availableLoot->Remove(guid);
 
@@ -603,6 +659,13 @@ bool StoreLootAction::IsLootAllowed(uint32 itemid, PlayerbotAI* botAI)
     if (lootItems.find(itemid) != lootItems.end())
         return true;
 
+    // Loot from an item in the bot's own bags can't go to anyone else.
+    ObjectGuid const lootTargetGuid = AI_VALUE(LootObject, "loot target").guid;
+    if (!lootTargetGuid.IsItem() &&
+        ShouldLeaveForReceivers(
+            proto, LootObject::GetQuestLootReceivers(botAI->GetBot(), lootTargetGuid.IsCreatureOrVehicle())))
+        return false;
+
     uint32 max = proto->MaxCount;
     if (max > 0 && botAI->GetBot()->HasItemCount(itemid, max, true))
         return false;
@@ -626,12 +689,6 @@ bool StoreLootAction::IsLootAllowed(uint32 itemid, PlayerbotAI* botAI)
         {
             if (quest->RequiredItemId[i] == itemid)
             {
-                // if (AI_VALUE2(uint32, "item count", proto->Name1) < quest->RequiredItemCount[i])
-                // {
-                //     if (botAI->GetMaster() && sPlayerbotAIConfig.SyncQuestWithPlayer)
-                //         return false; //Quest is autocomplete for the bot so no item needed.
-                // }
-
                 return true;
             }
         }

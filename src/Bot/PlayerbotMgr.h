@@ -10,6 +10,7 @@
 #include "ObjectGuid.h"
 #include "Player.h"
 #include "PlayerbotAIBase.h"
+#include <mutex>
 
 class ChatHandler;
 class PlayerbotAI;
@@ -51,6 +52,7 @@ public:
     static void UpdatePendingLogins();  // world thread, once per tick
     static bool HasPendingBotLogin(ObjectGuid guid) { return botLoading.find(guid) != botLoading.end(); }
     static void ClearPendingLogins();   // shutdown, outside any callback
+    static void AbandonPendingLogin(ObjectGuid guid);
 
     void LogoutAllBots(bool routineMaintenance = false);
     void OnBotLogin(Player* const bot);
@@ -69,7 +71,6 @@ protected:
     virtual void OnBotLoginInternal(Player* const bot) = 0;
 
     PlayerBotMap playerBots;
-    static void AbandonPendingLogin(ObjectGuid guid);
     static std::unordered_map<ObjectGuid, PendingBotLogin> botLoading;
 };
 
@@ -105,6 +106,7 @@ protected:
 private:
     Player* const master;
     PlayerBotErrorMap errors;
+    std::mutex errorsMutex;
     time_t lastErrorTell;
 };
 
@@ -119,6 +121,7 @@ public:
 
     void AddPlayerbotData(Player* player, bool isBotAI);
     void RemovePlayerBotData(ObjectGuid const& guid, bool is_AI);
+    void ForgetMaster(Player const* master);
 
     PlayerbotAI* GetPlayerbotAI(Player* player);
     PlayerbotMgr* GetPlayerbotMgr(Player* player);
