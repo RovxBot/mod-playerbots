@@ -215,7 +215,6 @@ bool MaintenanceAction::Execute(Event event)
     if (protectedBot && (!bot->GetSession() || !bot->GetSession()->IsHeadless() || bot->GetTradeData()))
         return false;
 
-    bot->DurabilityRepairAll(false, 1.0f, false);
     PlayerbotFactory factory(bot, bot->GetLevel());
 
     // The exception lives only on this command's factory. Other operations retain their refresh guards.
@@ -305,6 +304,7 @@ bool MaintenanceAction::Execute(Event event)
     if (!botAI->IsAltBot() || sPlayerbotAIConfig.AltMaintenanceReagents)
         factory.InitReagents();
 
+    bot->DurabilityRepairAll(false, 1.0f, false);
     bot->AdditionalSavingAddMask(ADDITIONAL_SAVING_INVENTORY_AND_GOLD);
     bot->SendTalentsInfoData(false);
     botAI->TellMaster("I'm maintaining");

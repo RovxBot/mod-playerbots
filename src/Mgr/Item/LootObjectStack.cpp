@@ -385,9 +385,6 @@ bool LootObject::IsLootPossible(Player* bot)
         if (requirement.SkillId == SKILL_NONE)
             return true;
 
-        if (requirement.SkillId == SKILL_FISHING || !HasRequiredSkill(bot, requirement))
-            return false;
-
         bool const gatheringObject = requirement.SkillId == SKILL_HERBALISM || requirement.SkillId == SKILL_MINING ||
                                      requirement.SkillId == SKILL_SKINNING || requirement.SkillId == SKILL_ENGINEERING;
         Player* master = botAI->GetMaster();
@@ -399,14 +396,14 @@ bool LootObject::IsLootPossible(Player* bot)
                 return false;
         }
 
+        if (requirement.SkillId == SKILL_FISHING || !botAI->HasSkill(SkillType(requirement.SkillId)) ||
+            requirement.ReqSkillValue > uint32(bot->GetSkillValue(requirement.SkillId)))
+            return false;
+
         if (requirement.SkillId == SKILL_MINING && !bot->HasItemTotemCategory(TC_MINING_PICK))
             return false;
 
         if (requirement.SkillId == SKILL_SKINNING && !bot->HasItemTotemCategory(TC_SKINNING_KNIFE))
-            return false;
-
-        constexpr uint32 ITEM_THIEVES_TOOLS = 5060;
-        if (requirement.SkillId == SKILL_LOCKPICKING && !bot->HasItemCount(ITEM_THIEVES_TOOLS, 1))
             return false;
 
         return true;

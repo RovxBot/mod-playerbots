@@ -726,11 +726,7 @@ bool ItemUsageValue::IsStartQuestItemUsefulFor(Player* player, ItemTemplate cons
 
 bool ItemUsageValue::IsProfessionTool(Player const* bot, ItemTemplate const* proto)
 {
-    constexpr uint32 ITEM_THIEVES_TOOLS = 5060;
     constexpr uint32 ITEM_JEWELERS_KIT = 20815;
-
-    if (proto->ItemId == ITEM_THIEVES_TOOLS)
-        return bot->getClass() == CLASS_ROGUE;
 
     if (proto->ItemId == ITEM_JEWELERS_KIT)
         return bot->HasSkill(SKILL_JEWELCRAFTING);
@@ -1112,28 +1108,20 @@ std::vector<uint32> ItemUsageValue::SpellsUsingItem(uint32 itemId, Player* bot)
         if (!spellInfo)
             continue;
 
-        // Skip only spells the server itself will not charge reagents for (Glyph of Renewed Life);
-        // SPELL_ATTR_PASSIVE alone does not mean the reagent is unused.
-        if (bot->CanNoReagentCast(spellInfo))
-            continue;
-
-        // Index deterministic profession outputs including enchant scrolls.
-        // Class spells can consume reagents without creating items.
-        ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(spellId);
-        if (!recipe && spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM &&
-            !IsClassSpell(spellInfo))
-            continue;
-
-        if (recipe && recipe->TargetItemId == itemId)
-        {
-            retSpells.push_back(spellId);
-            continue;
-        }
         bool usesItem = false;
         for (uint8 i = 0; i < MAX_SPELL_REAGENTS && !usesItem; i++)
             usesItem = spellInfo->ReagentCount[i] > 0 && uint32(spellInfo->Reagent[i]) == itemId;
 
-        if (!usesItem)
+        // Enchant scroll recipes can use a vellum target in addition to spell reagents.
+        ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(spellId);
+        if (!usesItem && (!recipe || recipe->TargetItemId != itemId))
+            continue;
+
+        // Skip spells for which the core does not charge reagents, such as with Glyph of Renewed Life.
+        if (bot->CanNoReagentCast(spellInfo))
+            continue;
+
+        if (spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM && !IsClassSpell(spellInfo) && !recipe)
             continue;
 
         retSpells.push_back(spellId);
