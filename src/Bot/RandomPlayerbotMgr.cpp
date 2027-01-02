@@ -23,6 +23,7 @@
 #include "Cell.h"
 #include "CellImpl.h"
 #include "ChannelMgr.h"
+#include "CharacterCache.h"
 #include "Common.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
@@ -753,15 +754,6 @@ void RandomPlayerbotMgr::AssignAccountTypes()
     LOG_INFO("playerbots", "Account type assignment complete: {} RNDbot accounts, {} AddClass accounts, {} unassigned",
              rndBotTypeAccounts.size(), addClassTypeAccounts.size(),
              currentAssignments.size() - rndBotTypeAccounts.size() - addClassTypeAccounts.size());
-}
-
-bool RandomPlayerbotMgr::IsAccountType(uint32 accountId, uint8 accountType)
-{
-    PlayerbotsDatabasePreparedStatement* stmt =
-        PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_SEL_ACCOUNT_TYPE_BY_ACCOUNT_AND_TYPE);
-    stmt->SetData(0, accountId);
-    stmt->SetData(1, accountType);
-    return PlayerbotsDatabase.Query(stmt) != nullptr;
 }
 
 bool RandomPlayerbotMgr::IsAddClassAccount(uint32 accountId) const
@@ -1880,6 +1872,14 @@ bool RandomPlayerbotMgr::ProcessBot(Player* bot)
         idleBot = true;
     }
 
+    // The new RPG strategy does not set the travel target, so the test above always finds the bot idle.
+    if (sPlayerbotAIConfig.EnableNewRpgStrategy)
+    {
+        NewRpgStatus const status = botAI->rpgInfo.GetStatus();
+        idleBot = !bot->GetTransport() &&
+                  (status == RPG_IDLE || status == RPG_REST || status == RPG_WANDER_RANDOM || status == RPG_WANDER_NPC);
+    }
+
     if (idleBot)
     {
         // randomize
@@ -2175,6 +2175,11 @@ void RandomPlayerbotMgr::InitArenaTeams()
 
 void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot)
 {
+    RandomTeleportForLevel(bot, true);
+}
+
+void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot, bool allowHearth)
+{
     if (Playerbots::RoutineMaintenance::ShouldBlockRoutineMaintenance(
             bot, Playerbots::RoutineMaintenance::Action::RandomTeleport))
         return;
@@ -2233,7 +2238,7 @@ void RandomPlayerbotMgr::RandomTeleportForLevel(Player* bot)
         std::vector<WorldLocation> locs = sTravelMgr.GetCityLocations(bot);
         if (!locs.empty())
         {
-            RandomTeleport(bot, locs, /*hearth=*/true);
+            RandomTeleport(bot, locs, allowHearth);
             return;
         }
     }
@@ -2765,7 +2770,7 @@ bool RandomPlayerbotMgr::IsAddclassBot(ObjectGuid::LowType bot)
 
     // If not in cache, check the account type
     uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(guid);
-    if (accountId && IsAccountType(accountId, 2))  // Type 2 = AddClass
+    if (accountId && IsAddClassAccount(accountId))
     {
         return true;
     }
@@ -2878,6 +2883,15 @@ bool RandomPlayerbotMgr::IsSpecPvp(uint32 bot, uint8 cls)
     uint32 specIndex = stored - 1;
     std::string const& name = sPlayerbotAIConfig.PremadeSpecName[cls][specIndex];
     return !name.empty() && name.find("pvp") != std::string::npos;
+}
+
+bool RandomPlayerbotMgr::IsSpecCat(uint32 bot)
+{
+    uint32 const stored = GetValue(bot, "specNo");
+    if (!stored || stored > MAX_SPECNO)
+        return false;
+
+    return sPlayerbotAIConfig.PremadeSpecName[CLASS_DRUID][stored - 1].starts_with("cat");
 }
 
 uint32 RandomPlayerbotMgr::GetEventValue(uint32 bot, std::string const& event)

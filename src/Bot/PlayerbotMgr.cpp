@@ -99,8 +99,7 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
         return;
 
     // has bot already been added?
-    Player* bot = ObjectAccessor::FindConnectedPlayer(playerGuid);
-    if (bot && bot->IsInWorld())
+    if (ObjectAccessor::FindConnectedPlayer(playerGuid))
         return;
 
     uint32 accountId = sCharacterCache->GetCharacterAccountIdByGuid(playerGuid);
@@ -175,6 +174,15 @@ void PlayerbotHolder::AddPlayerBot(ObjectGuid playerGuid, uint32 masterAccountId
             {
                 PlayerbotLoginQueryHolder const& holder = static_cast<PlayerbotLoginQueryHolder const&>(queryHolder);
                 uint32 masterAccountId = holder.GetMasterAccountId();
+
+                // check again, the character can come online while its data loads
+                WorldSession* ownSession = sWorldSessionMgr->FindSession(holder.GetAccountId());
+                if (ObjectAccessor::FindConnectedPlayer(holder.GetGuid()) ||
+                    (ownSession && ownSession->PlayerLoading()))
+                {
+                    AbandonPendingLogin(holder.GetGuid());
+                    return;
+                }
 
                 if (masterAccountId)
                 {
@@ -417,10 +425,6 @@ void PlayerbotHolder::LogoutPlayerBot(ObjectGuid guid)
         if (!botAI)
             return;
 
-        // Queue group cleanup operation for world thread
-        auto cleanupOp = std::make_unique<BotLogoutGroupCleanupOperation>(guid);
-        PlayerbotWorldThreadProcessor::instance().QueueOperation(std::move(cleanupOp));
-
         LOG_DEBUG("playerbots", "Bot {} logging out", bot->GetName().c_str());
 
         // Remove taxi cheat flag on alts.
@@ -661,7 +665,7 @@ void PlayerbotHolder::OnBotLogin(Player* const bot)
     }
 
     bot->SaveToDB(false, false);
-    bool addClassBot = sRandomPlayerbotMgr.IsAccountType(accountId, 2);
+    bool addClassBot = sRandomPlayerbotMgr.IsAddClassAccount(accountId);
     if (addClassBot && master && abs((int)master->GetLevel() - (int)bot->GetLevel()) > 3)
     {
         // PlayerbotFactory factory(bot, master->GetLevel());
@@ -756,7 +760,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
 
     if (cmd == "add" || cmd == "addaccount" || cmd == "login")
     {
-        if (ObjectAccessor::FindPlayer(guid))
+        if (ObjectAccessor::FindConnectedPlayer(guid))
             return "player already logged in";
 
         // For addaccount command, verify it's an account name
@@ -1692,6 +1696,9 @@ void PlayerbotMgr::HandleMasterIncomingPacket(WorldPacket const& packet)
 
 void PlayerbotMgr::HandleMasterOutgoingPacket(WorldPacket const& packet)
 {
+    if (!PlayerbotAI::HandlesMasterOutgoingPacket(packet.GetOpcode()))
+        return;
+
     for (PlayerBotMap::const_iterator it = GetPlayerBotsBegin(); it != GetPlayerBotsEnd(); ++it)
     {
         Player* const bot = it->second;
@@ -1794,13 +1801,8 @@ void PlayerbotMgr::OnPlayerLogin(Player* player)
 
 void PlayerbotMgr::TellError(std::string const botName, std::string const text)
 {
-    std::set<std::string> names = errors[text];
-    if (names.find(botName) == names.end())
-    {
-        names.insert(botName);
-    }
-
-    errors[text] = names;
+    std::lock_guard<std::mutex> lock(errorsMutex);
+    errors[text].insert(botName);
 }
 
 void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
@@ -1811,7 +1813,14 @@ void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
 
     lastErrorTell = now;
 
-    for (PlayerBotErrorMap::iterator i = errors.begin(); i != errors.end(); ++i)
+    // Send the messages after the lock is released, because each packet goes through the bot packet hooks.
+    PlayerBotErrorMap pendingErrors;
+    {
+        std::lock_guard<std::mutex> lock(errorsMutex);
+        pendingErrors.swap(errors);
+    }
+
+    for (PlayerBotErrorMap::iterator i = pendingErrors.begin(); i != pendingErrors.end(); ++i)
     {
         std::string const text = i->first;
         std::set<std::string> names = i->second;
@@ -1832,8 +1841,6 @@ void PlayerbotMgr::CheckTellErrors(uint32 /*elapsed*/)
 
         ChatHandler(master->GetSession()).PSendSysMessage(out.str().c_str());
     }
-
-    errors.clear();
 }
 
 void PlayerbotsMgr::AddPlayerbotData(Player* player, bool isBotAI)
@@ -1888,6 +1895,17 @@ void PlayerbotsMgr::RemovePlayerBotData(ObjectGuid const& guid, bool is_AI)
     }
 }
 
+// A bot keeps its master as a Player*, and only the bots of sRandomPlayerbotMgr drop it when that player logs out.
+void PlayerbotsMgr::ForgetMaster(Player const* master)
+{
+    for (auto const& [guid, data] : _playerbotsAIMap)
+    {
+        PlayerbotAI* botAI = data->IsBotAI() ? dynamic_cast<PlayerbotAI*>(data) : nullptr;
+        if (botAI && botAI->GetMaster() == master)
+            botAI->SetMaster(nullptr);
+    }
+}
+
 PlayerbotAI* PlayerbotsMgr::GetPlayerbotAI(Player* player)
 {
     if (!(sPlayerbotAIConfig.Enabled) || !player)
@@ -1902,7 +1920,7 @@ PlayerbotAI* PlayerbotsMgr::GetPlayerbotAI(Player* player)
     if (itr != _playerbotsAIMap.end())
     {
         if (itr->second->IsBotAI())
-            return dynamic_cast<PlayerbotAI*>(itr->second);
+            return static_cast<PlayerbotAI*>(itr->second);
     }
 
     return nullptr;

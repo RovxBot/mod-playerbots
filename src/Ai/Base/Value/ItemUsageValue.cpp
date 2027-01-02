@@ -11,6 +11,7 @@
 
 #include "AiFactory.h"
 #include "ChatHelper.h"
+#include "DBCStores.h"
 #include "GuildTaskMgr.h"
 #include "Item.h"
 #include "LootObjectStack.h"
@@ -879,7 +880,7 @@ bool ItemUsageValue::IsItemNeededForUsefullSpell(ItemTemplate const* proto, bool
 
         // Class spells consume reagents without creating items; generic profession spells
         // must not make every trainer recipe's reagent worth hoarding.
-        if (spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
+        if (IsClassSpell(spellInfo))
             return true;
 
         ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(spellId);
@@ -909,7 +910,7 @@ bool ItemUsageValue::IsItemNeededForClassSpell(ItemTemplate const* proto)
     for (uint32 spellId : SpellsUsingItem(proto->ItemId, bot))
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
-        if (spellInfo && spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
+        if (spellInfo && IsClassSpell(spellInfo))
             return true;
     }
 
@@ -1077,6 +1078,23 @@ float ItemUsageValue::BetterStacks(ItemTemplate const* proto, std::string const 
     return stacks;
 }
 
+bool ItemUsageValue::IsClassSpell(SpellInfo const* spellInfo)
+{
+    if (spellInfo->SpellFamilyName != SPELLFAMILY_GENERIC)
+        return true;
+
+    // Inferno has no spell family, so fall back to its class skill line.
+    SkillLineAbilityMapBounds bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellInfo->Id);
+    for (auto itr = bounds.first; itr != bounds.second; ++itr)
+    {
+        SkillLineEntry const* skillLine = sSkillLineStore.LookupEntry(itr->second->SkillLine);
+        if (skillLine && skillLine->categoryId == SKILL_CATEGORY_CLASS && itr->second->ClassMask)
+            return true;
+    }
+
+    return false;
+}
+
 std::vector<uint32> ItemUsageValue::SpellsUsingItem(uint32 itemId, Player* bot)
 {
     std::vector<uint32> retSpells;
@@ -1103,7 +1121,7 @@ std::vector<uint32> ItemUsageValue::SpellsUsingItem(uint32 itemId, Player* bot)
         // Class spells can consume reagents without creating items.
         ProfessionRecipe const* recipe = ProfessionMgr::Instance().GetRecipe(spellId);
         if (!recipe && spellInfo->Effects[EFFECT_0].Effect != SPELL_EFFECT_CREATE_ITEM &&
-            spellInfo->SpellFamilyName == SPELLFAMILY_GENERIC)
+            !IsClassSpell(spellInfo))
             continue;
 
         if (recipe && recipe->TargetItemId == itemId)
@@ -1111,9 +1129,14 @@ std::vector<uint32> ItemUsageValue::SpellsUsingItem(uint32 itemId, Player* bot)
             retSpells.push_back(spellId);
             continue;
         }
-        for (uint8 i = 0; i < MAX_SPELL_REAGENTS; i++)
-            if (spellInfo->ReagentCount[i] > 0 && uint32(spellInfo->Reagent[i]) == itemId)
-                retSpells.push_back(spellId);
+        bool usesItem = false;
+        for (uint8 i = 0; i < MAX_SPELL_REAGENTS && !usesItem; i++)
+            usesItem = spellInfo->ReagentCount[i] > 0 && uint32(spellInfo->Reagent[i]) == itemId;
+
+        if (!usesItem)
+            continue;
+
+        retSpells.push_back(spellId);
     }
 
     return retSpells;
