@@ -48,4 +48,35 @@ int main()
     assert(Interrupt(&a, &b, flag));
     assert(a.Ends == 1 && a.Interrupts == 1 && !a.duel && !b.duel);
     assert(!Interrupt(&a, &b, flag));
+
+    PracticePoint point;
+    assert(CanAttend(&a));
+    assert(!CanAttend(&human));
+    mapMgr.Maps[0].Water = true;
+    assert(!ResolvePracticePoint(&a, 0, 12, -9100, 400, point));
+    mapMgr.Maps[0].Water = false;
+    assert(ResolvePracticePoint(&a, 0, 12, -9100, 400, point));
+    assert(!SetPracticeGoal(&human, 11, point, true));
+    assert(SetPracticeGoal(&a, 11, point, true));
+    assert(!SetPracticeGoal(&a, 12, point, false));
+    assert(!PracticeArrived(&a, 11));
+    assert(UpdatePractice(&a.AI) && a.AI.Moves == 1);
+    a.Combat = true;
+    assert(!UpdatePractice(&a.AI));
+    a.Combat = false;
+    a.X = point.X;
+    a.Y = point.Y;
+    a.Z = point.Z;
+    a.Mounted = true;
+    a.Health = 60;
+    assert(UpdatePractice(&a.AI) && !a.Mounted && a.AI.Eats == 1);
+    assert(PracticeArrived(&a, 11) && !PracticeRecovered(&a));
+    a.Health = 100;
+    assert(PracticeRecovered(&a));
+    ClearPracticeGoal(&a, 12);
+    assert(a.AI.practiceGoal.Lease == 11);
+    a.AI.Human = true;
+    assert(!UpdatePractice(&a.AI));
+    ClearPracticeGoal(&a, 11);
+    assert(!a.AI.practiceGoal.Lease);
 }

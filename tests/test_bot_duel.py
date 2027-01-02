@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import subprocess
+import shutil
 import tempfile
 import unittest
 
@@ -15,14 +16,19 @@ class BotDuelTests(unittest.TestCase):
             for header in (
                 "ObjectGuid", "DBCStores", "LFGMgr", "Map", "Player", "PlayerbotAI",
                 "Playerbots", "RandomPlayerbotMgr", "SpellInfo", "SpellMgr", "WorldSession",
-                "WorldSessionMgr",
+                "WorldSessionMgr", "MapMgr", "MovementActions",
             ):
                 (root / f"{header}.h").write_text('#include "BotDuelFakes.h"\n')
+            # Copy the production sources to a temporary directory so quoted
+            # sibling includes resolve to the explicit fake boundary headers.
+            for name in ("BotDuel.cpp", "BotDuel.h", "BotDuelTravel.cpp", "BotDuelTravel.h"):
+                shutil.copyfile(ROOT / "src/Bot" / name, root / name)
             binary = root / "duel-tests"
             subprocess.run([
                 os.environ.get("CXX", "c++"), "-std=c++20", "-Wall", "-Wextra",
                 "-Werror", "-pedantic", "-I", str(root), "-I", str(ROOT / "tests"),
-                str(ROOT / "src/Bot/BotDuel.cpp"), str(ROOT / "tests/BotDuelTests.cpp"),
+                str(root / "BotDuel.cpp"), str(root / "BotDuelTravel.cpp"),
+                str(ROOT / "tests/BotDuelTests.cpp"),
                 "-o", str(binary),
             ], check=True)
             subprocess.run([str(binary)], check=True)
