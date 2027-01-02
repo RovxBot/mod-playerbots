@@ -5360,6 +5360,7 @@ void PlayerbotFactory::InitInventorySkill()
     constexpr uint32 ITEM_PHILOSOPHERS_STONE = 9149;
     constexpr uint32 ITEM_FLINT_AND_TINDER = 4471;
     constexpr uint32 ITEM_FISHING_POLE = 6256;
+    constexpr uint32 ITEM_THIEVES_TOOLS = 5060;
 
     if (bot->HasSkill(SKILL_MINING))
         ensureTool(ITEM_MINING_PICK);
@@ -5419,6 +5420,9 @@ void PlayerbotFactory::InitInventorySkill()
         if (!visitor.Found)
             ensureTool(ITEM_FISHING_POLE);
     }
+
+    if (bot->getClass() == CLASS_ROGUE)
+        ensureTool(ITEM_THIEVES_TOOLS);
 }
 
 Item* PlayerbotFactory::StoreItem(uint32 itemId, uint32 count)

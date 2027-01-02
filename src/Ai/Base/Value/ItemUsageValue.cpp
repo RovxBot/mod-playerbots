@@ -726,7 +726,11 @@ bool ItemUsageValue::IsStartQuestItemUsefulFor(Player* player, ItemTemplate cons
 
 bool ItemUsageValue::IsProfessionTool(Player const* bot, ItemTemplate const* proto)
 {
+    constexpr uint32 ITEM_THIEVES_TOOLS = 5060;
     constexpr uint32 ITEM_JEWELERS_KIT = 20815;
+
+    if (proto->ItemId == ITEM_THIEVES_TOOLS)
+        return bot->getClass() == CLASS_ROGUE;
 
     if (proto->ItemId == ITEM_JEWELERS_KIT)
         return bot->HasSkill(SKILL_JEWELCRAFTING);
