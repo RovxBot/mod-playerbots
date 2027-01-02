@@ -20,6 +20,17 @@ class ProfessionProgressionTests(unittest.TestCase):
             )
             subprocess.run([str(executable)], check=True)
 
+    def test_remote_rank_travel_uses_native_training_and_caps(self):
+        manager = (ROOT / "src/Mgr/Profession/ProfessionMgr.cpp").read_text()
+        actions = (ROOT / "src/Ai/World/Rpg/Action/ProfessionActions.cpp").read_text()
+        self.assertIn("sTravelMgr.fastMapTransDistance(origin, candidate.Position)", manager)
+        self.assertIn("search(map, true)", manager)
+        self.assertIn("sPlayerbotAIConfig.ProfessionMaxSkill < 375", manager)
+        self.assertIn("sPlayerbotAIConfig.ProfessionMaxSkill < 450", manager)
+        self.assertIn("work.Phase == ProfessionPhase::Train ? MoveTo2", actions)
+        self.assertIn("ProfessionOutcome::RankUpgrades", actions)
+        self.assertIn('LOG_INFO("playerbots.profession"', manager)
+
     def test_action_and_trigger_registration(self):
         actions = (ROOT / "src/Ai/Base/ActionContext.h").read_text()
         triggers = (ROOT / "src/Ai/Base/TriggerContext.h").read_text()

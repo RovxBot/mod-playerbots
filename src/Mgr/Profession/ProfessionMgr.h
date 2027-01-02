@@ -157,6 +157,11 @@ enum class ProfessionOutcome : uint8
     TrainerSpells,
     SkillGains,
     GatherSkillGains,
+    TrainerSearches,
+    TrainerNoDestination,
+    RemoteRankTrips,
+    RankUpgrades,
+    TrainerTimeouts,
     Count
 };
 
